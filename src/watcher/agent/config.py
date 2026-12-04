@@ -10,6 +10,9 @@ from pathlib import Path
 
 WIN = sys.platform == "win32"
 _USERS = "C:/Users/*" if WIN else "/Users/*"
+# Carpetas de software de diagnostico (Cummins INSITE/Calterm) y su copia automatica: los archivos de
+# calibracion se abren y copian ahi, fuera de los perfiles de usuario.
+_EXTRA_WIN = ["C:/Intelect", "C:/@A", "C:/ProgramData/OBD"] if WIN else []
 
 DEFAULTS: dict = {
     "server": {"url": "", "ca_file": "", "client_cert": "", "client_key": "", "allow_insecure": False, "timeout": 15},
@@ -21,8 +24,12 @@ DEFAULTS: dict = {
                   "extra_interpreters": [], "capture_scripts": True, "hash_executables": True},
     "files": {
         "enabled": True,
-        "watch_paths": [f"{_USERS}/Documents", f"{_USERS}/Desktop", f"{_USERS}/Downloads"],
-        "exclude": ["*/.git/*", "*/node_modules/*", "*/__pycache__/*", "*/.venv/*", "*/watcher-audit-*",
+        "watch_paths": [f"{_USERS}/Documents", f"{_USERS}/Desktop", f"{_USERS}/Downloads", *_EXTRA_WIN],
+        # Windows: vigilar tambien las unidades extraibles (USB) mientras esten conectadas.
+        "removable_drives": True,
+        # cada cuantos segundos se revisan rutas que aparecen o desaparecen (USB, carpetas creadas despues)
+        "rescan_interval": 10,
+        "exclude": ["*/System Volume Information/*", "*/$RECYCLE.BIN/*", "*/.git/*", "*/node_modules/*", "*/__pycache__/*", "*/.venv/*", "*/watcher-audit-*",
                     "*/watcher-audit-*/*", "watcher-export-*.json", "*.tmp", "*.swp", "*~", "*/.DS_Store",
                     "*/~$*", "*.crdownload", "*.part", "*-journal", "*-wal", "*-shm"],
         "settle_seconds": 1.5,
@@ -32,7 +39,8 @@ DEFAULTS: dict = {
     "capture": {
         "enabled": True,
         "extensions": [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".csv", ".txt", ".md", ".json",
-                       ".xml", ".rtf", ".odt", ".ods", ".zip", ".py", ".ps1", ".sh", ".bat", ".cmd", ".js"],
+                       ".xml", ".rtf", ".odt", ".ods", ".zip", ".py", ".ps1", ".sh", ".bat", ".cmd", ".js",
+                       ".xcal", ".trm"],  # calibraciones y trims de motor (Calterm / INSITE)
         "max_bytes": 25 * 1024 * 1024,
         "script_max_bytes": 5 * 1024 * 1024,
         # never copied, whatever the extension policy says (PRD 4.3 / 12)

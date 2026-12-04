@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import glob
 import os
+import sys
 import threading
 import time
 
@@ -11,6 +12,23 @@ from watchdog.observers import Observer
 
 from ...common.chain import iso
 from ..evidence import match_any
+
+_DRIVE_REMOVABLE = 2
+
+
+def removable_drives() -> list[str]:
+    """Raices de las unidades extraibles conectadas (Windows). Vacio en otras plataformas."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    mask, roots = k32.GetLogicalDrives(), []
+    for i in range(26):
+        if mask & (1 << i):
+            root = f"{chr(65 + i)}:\\"
+            if k32.GetDriveTypeW(root) == _DRIVE_REMOVABLE:
+                roots.append(root)
+    return roots
 
 
 class _Handler(FileSystemEventHandler):
@@ -49,22 +67,37 @@ class FileSource:
         self.observer = None
         self.threads: list[threading.Thread] = []
         self.roots: list[str] = []
+        self.removable: set[str] = set()
+        self.watches: dict[str, object] = {}
+        self.handler = None
 
     # --- lifecycle -------------------------------------------------------
-    def start(self) -> None:
+    def _configured_roots(self) -> set[str]:
         roots: list[str] = []
         for pattern in self.cfg["watch_paths"]:
             roots += [p for p in glob.glob(os.path.expanduser(pattern)) if os.path.isdir(p)]
-        self.roots = sorted({os.path.realpath(r) for r in roots})
+        return {os.path.realpath(r) for r in roots}
+
+    def _removable_roots(self) -> set[str]:
+        if not self.cfg.get("removable_drives", True):
+            return set()
+        return {r for r in removable_drives() if os.path.isdir(r)}
+
+    def start(self) -> None:
+        configured = self._configured_roots()
+        self.removable = self._removable_roots()
+        self.roots = sorted(configured | self.removable)
         if not self.roots:
             raise RuntimeError("none of files.watch_paths exists")
         self._stop.clear()
         self.observer = Observer()
-        handler = _Handler(self)
+        self.handler = _Handler(self)
+        self.watches = {}
         for root in self.roots:
-            self.observer.schedule(handler, root, recursive=True)
+            self.watches[root] = self.observer.schedule(self.handler, root, recursive=True)
         self.observer.start()
-        self.threads = [threading.Thread(target=self._work, name="file-work", daemon=True)]
+        self.threads = [threading.Thread(target=self._work, name="file-work", daemon=True),
+                        threading.Thread(target=self._rescan_loop, name="file-rescan", daemon=True)]
         if self.cfg["baseline"]:
             self.threads.append(threading.Thread(target=self._baseline, name="file-baseline", daemon=True))
         for t in self.threads:
@@ -80,6 +113,40 @@ class FileSource:
 
     def alive(self) -> bool:
         return bool(self.observer and self.observer.is_alive() and self.threads and self.threads[0].is_alive())
+
+    # --- rutas que aparecen o desaparecen (USB, carpetas creadas despues de arrancar) ---
+    def _rescan_loop(self) -> None:
+        while not self._stop.wait(self.cfg.get("rescan_interval", 10)):
+            try:
+                self.rescan()
+            except Exception as e:  # nunca tumbar la fuente por una unidad rara
+                self.agent.log(f"files rescan failed: {e!r}")
+
+    def rescan(self) -> None:
+        removable = self._removable_roots()
+        wanted = self._configured_roots() | removable
+        current = set(self.watches)
+        for root in sorted(wanted - current):
+            try:
+                self.watches[root] = self.observer.schedule(self.handler, root, recursive=True)
+            except Exception as e:
+                self.agent.log(f"cannot watch {root}: {e!r}")
+                continue
+            if root in removable:
+                self.agent.emit("REMOVABLE_MEDIA_CONNECTED", resource={"path": root, "is_directory": True},
+                                data={"label": _volume_label(root)})
+            else:
+                self.agent.emit("WATCH_PATH_ADDED", resource={"path": root, "is_directory": True})
+        for root in sorted(current - wanted):
+            watch = self.watches.pop(root)
+            try:
+                self.observer.unschedule(watch)
+            except Exception:
+                pass
+            event = "REMOVABLE_MEDIA_REMOVED" if root in self.removable else "WATCH_PATH_REMOVED"
+            self.agent.emit(event, resource={"path": root, "is_directory": True})
+        self.removable = removable
+        self.roots = sorted(self.watches)
 
     def excluded(self, path: str) -> bool:
         return match_any(path, self.exclude)
@@ -216,12 +283,18 @@ class FileSource:
 
     # --- baseline: index what already exists, reconcile what changed while stopped ---
     def _baseline(self) -> None:
-        first = self.spool.kv_get("baseline_done") is None
+        first_run = self.spool.kv_get("baseline_done") is None
         capture = self.agent.cfg["capture"]["baseline_capture"]
         t0 = time.time()
         seen: set[str] = set()
         files = changed = 0
-        for root in self.roots:
+        # Las USB no tienen linea base (pueden ser enormes y no son del equipo): solo se vigilan.
+        roots = [r for r in self.roots if r not in self.removable]
+        # Una carpeta que nunca se indexo (recien agregada a watch_paths) arranca su propia linea base:
+        # si no, todos sus archivos aparecerian como "creados mientras el agente estaba detenido".
+        new_roots = {r for r in roots if first_run or not self.spool.index_children(r + os.sep)}
+        for root in roots:
+            first = root in new_roots
             for dirpath, dirnames, filenames in os.walk(root):
                 dirnames[:] = [d for d in dirnames if not self.excluded(os.path.join(dirpath, d) + "/x")]
                 for fname in filenames:
@@ -247,13 +320,22 @@ class FileSource:
                         changed += 1
                         self.touch(path, created=idx is None)  # changed while the agent was not running
         removed = 0
-        if not first:
-            for root in self.roots:
+        for root in roots:
+            if root not in new_roots:
                 for cpath, sha, size, mtime, captured in self.spool.index_children(root + os.sep):
                     if cpath not in seen and not os.path.exists(cpath):
                         removed += 1
                         self._emit_deleted(cpath, (sha, size, mtime, captured))
         self.spool.kv_set("baseline_done", iso())
         self.agent.emit("BASELINE_COMPLETED", data={
-            "first_run": first, "files": files, "changed_while_stopped": changed,
-            "deleted_while_stopped": removed, "seconds": round(time.time() - t0, 2), "roots": self.roots})
+            "first_run": first_run, "new_roots": sorted(new_roots), "files": files, "changed_while_stopped": changed,
+            "deleted_while_stopped": removed, "seconds": round(time.time() - t0, 2), "roots": roots})
+
+
+def _volume_label(root: str) -> str | None:
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    buf = ctypes.create_unicode_buffer(261)
+    ok = ctypes.windll.kernel32.GetVolumeInformationW(root, buf, len(buf), None, None, None, None, 0)
+    return buf.value if ok else None
