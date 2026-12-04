@@ -30,7 +30,11 @@ línea de tiempo vacía como prueba de que no ocurrió nada.
 
 ## 3. Archivos
 
-- Solo se auditan las carpetas de `files.watch_paths`. Fuera de ellas no hay eventos.
+- Solo se auditan las carpetas de `files.watch_paths` y, en Windows, las unidades extraíbles conectadas
+  (`files.removable_drives`). Fuera de ellas no hay eventos. Un archivo abierto con Archivo → Abrir desde otra
+  carpeta no deja rastro: no hay proceso nuevo ni cambio en una carpeta vigilada.
+- Los discos USB externos que Windows reporta como disco fijo no se detectan como extraíbles; agregue su letra a
+  `watch_paths` si hace falta.
 - **Proceso y usuario responsables de un cambio:** solo en Windows con Sysmon (eventos 11/23/26),
   por coincidencia de ruta en una ventana de 2 minutos. En macOS el campo `actor` queda vacío.
 - **Origen de un archivo nuevo** (descarga, transferencia remota, USB): desconocido.

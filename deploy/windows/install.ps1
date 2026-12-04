@@ -212,7 +212,7 @@ function Escribir-ConfigAgente([string]$Url, [string]$Ca) {
     $texto = [IO.File]::ReadAllText($cfg)   # ReadAllText quita el BOM que dejaba la version anterior
   } else {
     $texto = [IO.File]::ReadAllText((Join-Path $Repo 'deploy\config.example.toml'))
-    $texto = $texto -replace '(?m)^watch_paths = \[.*$', 'watch_paths = ["C:/Users/*/Documents", "C:/Users/*/Desktop", "C:/Users/*/Downloads"]'
+    $texto = $texto -replace '(?m)^watch_paths = \[.*$', 'watch_paths = ["C:/Users/*/Documents", "C:/Users/*/Desktop", "C:/Users/*/Downloads", "C:/Intelect", "C:/@A", "C:/ProgramData/OBD"]'
   }
   $texto = $texto -replace '(?m)^url = .*$', ('url = "{0}"' -f $Url)
   if ($Ca) {
