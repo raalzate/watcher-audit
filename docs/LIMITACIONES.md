@@ -88,4 +88,5 @@ No protegido (requiere infraestructura, no código):
   pierden esos eventos y queda la alerta `CHAIN_RESYNC`. También puede desinstalar el agente:
   queda la alerta, no la actividad posterior.
 - Un único rol de custodio con contraseña compartida. Sin usuarios individuales ni MFA.
+  La contraseña por defecto (`1234568`) es pública: cámbiela con `watcher-server set-password`.
 - Copias de seguridad y retención configurable: no implementadas.

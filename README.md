@@ -98,6 +98,27 @@ watcher-agent disable | enable | status        # en el equipo, como administrado
 
 o desde el dashboard, en *Endpoints y agentes*.
 
+## Contraseña del dashboard
+
+La contraseña por defecto es `1234568`. Cámbiela en cuanto el repositorio sea accesible por la red: protege la
+descarga de las evidencias.
+
+```bash
+watcher-server --data <carpeta del repositorio> set-password        # la pide sin mostrarla
+```
+
+Rige desde el siguiente inicio de sesión, sin reiniciar el servidor. `WATCHER_ADMIN_PASSWORD`, si está definida,
+tiene prioridad. Los repositorios ya instalados conservan la contraseña que tenían.
+
+## Buscar archivos e informes
+
+- **Buscar archivo**: escriba el nombre, la extensión o parte de la ruta (`xcal`, `Zoomlion`, `C:\Intelect`). Cada
+  archivo aparece con todo lo que le pasó, en frases y en hora local: quién, con qué programa, si había una sesión
+  remota abierta y la copia guardada. Los renombres y movimientos se siguen aunque el nombre cambie.
+- **Informe ZIP** (desde la búsqueda, desde cada sesión remota o desde *Exportar*): `informe.html` para leer,
+  `eventos.csv` para Excel en español, la carpeta `archivos` con las copias y `manifiesto.txt` con el SHA-256 de
+  todo. Cada copia incluida queda en el registro de accesos a evidencias.
+
 ## Estados del agente
 
 `DISABLED` · `STARTING` · `ACTIVE` · `DEGRADED` (alguna fuente falló) · `DISCONNECTED` (sin repositorio; los eventos

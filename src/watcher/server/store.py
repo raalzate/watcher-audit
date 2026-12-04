@@ -22,6 +22,9 @@ from ..common.chain import GENESIS, compute_hash, iso, verify
 
 _TS = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
 _SHA = re.compile(r"^[0-9a-f]{64}$")
+# Contraseña del dashboard cuando no hay una guardada ni WATCHER_ADMIN_PASSWORD. Cámbiela con
+# «watcher-server set-password» en cuanto el servidor sea accesible por la red.
+DEFAULT_ADMIN_PASSWORD = "1234568"
 IMMUTABLE = ("events", "evidence", "checkpoints", "evidence_access", "admin_actions")
 
 _SCHEMA = """
@@ -124,13 +127,31 @@ class Store:
             if env and os.environ.get(env):
                 data[key] = os.environ[env]
             elif key not in data:
-                data[key] = secrets.token_urlsafe(24)
+                data[key] = DEFAULT_ADMIN_PASSWORD if key == "admin_password" else secrets.token_urlsafe(24)
                 changed = True
         if changed:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                json.dump({k: data[k] for k in ("admin_password", "enroll_token", "checkpoint_key")}, f, indent=2)
+            self._save_secrets(data)
         return data
+
+    def _save_secrets(self, data: dict) -> None:
+        fd = os.open(self.dir / "server_secrets.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({k: data[k] for k in ("admin_password", "enroll_token", "checkpoint_key")}, f, indent=2)
+
+    def admin_password(self) -> str:
+        """Se relee en cada login: «watcher-server set-password» surte efecto sin reiniciar el servidor."""
+        if os.environ.get("WATCHER_ADMIN_PASSWORD"):
+            return os.environ["WATCHER_ADMIN_PASSWORD"]
+        try:
+            stored = json.loads((self.dir / "server_secrets.json").read_text(encoding="utf-8"))["admin_password"]
+            self.secrets["admin_password"] = stored
+        except (OSError, ValueError, KeyError):
+            pass
+        return self.secrets["admin_password"]
+
+    def set_admin_password(self, password: str) -> None:
+        self.secrets["admin_password"] = password
+        self._save_secrets(self.secrets)
 
     # ------------------------------------------------------------ helpers
     def q(self, sql: str, params=()) -> list[dict]:
