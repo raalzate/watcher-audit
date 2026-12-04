@@ -72,12 +72,40 @@ table.logs tr.detail pre{margin:0;font:12px/1.45 var(--mono);white-space:pre-wra
 .file>header{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .file>header b{font-size:15px;word-break:break-all}.file .meta{padding:8px 14px}
 .file .meta dl{grid-template-columns:130px 1fr;margin:0}.file td.ses{color:var(--warn);font-weight:600}
+/* Accesibilidad y configuración */
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.skip{position:absolute;left:8px;top:-60px;background:var(--accent);color:#fff;padding:8px 12px;border-radius:6px;z-index:20}.skip:focus{top:8px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+nav button.link{display:block;width:100%;text-align:left;border:0;border-left:3px solid transparent;border-radius:0;background:none;padding:7px 16px}
+nav button.link:hover{background:var(--chip)}
+#aviso:not(:empty){position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:8px;z-index:30;max-width:90vw}
+.actions{display:flex;gap:6px;flex-wrap:wrap}
+.onoff{font-weight:700}.onoff.on{color:var(--ok)}.onoff.off{color:var(--bad)}
+dialog{border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);max-width:min(480px,92vw);padding:20px}
+dialog::backdrop{background:#0007}dialog h2{font-size:18px;margin-bottom:8px}dialog .actions{justify-content:flex-end;margin-top:16px}
+button.danger{background:var(--bad);border-color:var(--bad);color:#fff}
+.cfg fieldset{border:1px solid var(--line);border-radius:8px;margin:0 0 14px;padding:10px 14px 14px}
+.cfg legend{font-weight:700;padding:0 6px}
+.cfg .row{margin:10px 0}.cfg .row>label{font-size:13px;color:var(--ink);font-weight:600}
+.cfg textarea,.cfg input[type=text],.cfg input[type=number]{font:13px/1.4 var(--mono);width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+.cfg input[type=number]{width:110px;font-family:inherit}
+.cfg .check{display:flex;flex-direction:row;gap:8px;align-items:flex-start;font-size:13px;color:var(--ink);margin:10px 0}
+.cfg .check input{width:18px;height:18px;margin:1px 0 0;flex:none}
+.cfg .help{display:block;font-size:12px;color:var(--mute);margin-top:3px;font-weight:400}
+.cfg [aria-invalid=true]{border-color:var(--bad);outline:1px solid var(--bad)}
+.errbox{border:2px solid var(--bad);border-radius:8px;padding:10px 14px;margin-bottom:14px}.errbox:empty{display:none}
+.errbox ul{margin:6px 0 0;padding-left:18px}
+.status{border-radius:8px;padding:10px 14px;margin:10px 0 14px;background:var(--chip)}
+.sticky{position:sticky;bottom:-18px;background:var(--panel);padding:12px 0;border-top:1px solid var(--line);display:flex;gap:8px;flex-wrap:wrap}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @media(max-width:760px){body{flex-direction:column}nav{width:100%;height:auto;position:static;display:flex;flex-wrap:wrap;padding:8px}nav h1{width:100%}nav a{border-left:0;padding:5px 10px}main{padding:14px 16px}}
 </style>
 </head>
 <body>
+<a class="skip" href="#contenido" onclick="event.preventDefault();document.getElementById('contenido')?.focus()">Saltar al contenido</a>
 <div id="app" style="display:contents"></div>
-<div id="drawer"></div>
+<div id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1"></div>
+<div id="aviso" role="status" aria-live="polite"></div>
 <script>
 "use strict";
 // All data shown here originates on audited endpoints (file names, command lines) and is untrusted:
@@ -99,22 +127,100 @@ const panel=(title,...body)=>h("div",{class:"panel"},title&&h("h3",{},title),...
 const TZ=new Date().getTimezoneOffset();  // el servidor muestra las horas en la zona de este navegador
 const VIEWS=[["resumen","Resumen"],["buscar","Buscar archivo"],["logs","Logs"],["endpoints","Endpoints y agentes"],["timeline","Timeline"],["procesos","Procesos"],["comandos","Comandos"],["archivos","Archivos"],["evidencias","Evidencias"],["sesiones","Sesiones remotas"],["integridad","Integridad"],["alertas","Alertas"],["exportar","Exportar y accesos"]];
 let endpointsCache=[];
-function showLogin(msg){$drawer.style.display="none";const pw=h("input",{type:"password",placeholder:"Contraseña de custodio",autofocus:true});const err=h("div",{class:"err"},msg||"");
-  $app.replaceChildren(h("form",{id:"login",on:{submit:async e=>{e.preventDefault();const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw.value})});if(r.ok)route();else err.textContent=r.status===429?"Demasiados intentos. Espere unos minutos.":"Contraseña incorrecta."}}},h("h2",{},"Watcher"),h("p",{class:"sub"},"Repositorio de auditoría de endpoints"),pw,h("button",{class:"primary"},"Entrar"),err))}
-function shell(view,alerts){const main=h("main",{});
-  $app.replaceChildren(h("nav",{},h("h1",{},"Watcher",h("small",{},"Auditoría de endpoints")),VIEWS.map(([id,name])=>h("a",{class:id===view?"on":"",href:"#"+id},name,id==="alertas"&&alerts?h("span",{class:"count"},alerts):null)),h("a",{on:{click:async()=>{await post("/api/logout");showLogin()}}},"Salir")),main);return main}
+function showLogin(msg){closeDrawer();const pw=h("input",{type:"password",id:"login-pw",autocomplete:"current-password",autofocus:true,"aria-describedby":"login-err"});const err=h("div",{class:"err",id:"login-err",role:"alert"},msg||"");
+  $app.replaceChildren(h("main",{id:"contenido",tabindex:"-1",style:"display:flex"},h("form",{id:"login",on:{submit:async e=>{e.preventDefault();const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw.value})});if(r.ok)route();else{err.textContent=r.status===429?"Demasiados intentos. Espere unos minutos.":"Contraseña incorrecta.";pw.setAttribute("aria-invalid","true");pw.focus()}}}},h("h1",{style:"font-size:20px;margin:0"},"Watcher"),h("p",{class:"sub"},"Repositorio de auditoría de endpoints"),h("label",{for:"login-pw",style:"font-size:13px;color:var(--ink)"},"Contraseña de custodio"),pw,h("button",{class:"primary"},"Entrar"),err)))}
+function shell(view,alerts){const main=h("main",{id:"contenido",tabindex:"-1"});
+  $app.replaceChildren(h("nav",{"aria-label":"Secciones"},h("h1",{},"Watcher",h("small",{},"Auditoría de endpoints")),VIEWS.map(([id,name])=>h("a",{class:id===view?"on":"",href:"#"+id,"aria-current":id===view?"page":null},name,id==="alertas"&&alerts?h("span",{class:"count","aria-label":alerts+" sin atender"},alerts):null)),h("button",{type:"button",class:"link",on:{click:async()=>{await post("/api/logout");showLogin()}}},"Salir")),main);return main}
+// Avisos breves que los lectores de pantalla anuncian sin mover el foco.
+let avisoTimer;function say(text){const a=document.getElementById("aviso");a.textContent="";setTimeout(()=>{a.textContent=text},50);clearTimeout(avisoTimer);avisoTimer=setTimeout(()=>{a.textContent=""},8000)}
+// Panel lateral: es un diálogo modal. Esc lo cierra y el foco vuelve a donde estaba.
+let drawerReturn=null;
+function openDrawer(...kids){drawerReturn=document.activeElement;$drawer.replaceChildren(h("button",{type:"button",class:"small",on:{click:closeDrawer}},"Cerrar ✕"),...kids.flat().filter(k=>k!=null&&k!==false));$drawer.style.display="block";
+  const t=$drawer.querySelector("h2");if(t)t.id="drawer-title";$drawer.focus()}
+function closeDrawer(){if($drawer.style.display!=="block")return;$drawer.style.display="none";$drawer.replaceChildren();if(drawerReturn&&drawerReturn.isConnected)drawerReturn.focus();drawerReturn=null}
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&$drawer.style.display==="block"&&!document.querySelector("dialog[open]"))closeDrawer()});
+// Mantiene el foco dentro del panel mientras está abierto.
+$drawer.addEventListener("keydown",e=>{if(e.key!=="Tab")return;const f=[...$drawer.querySelectorAll("a[href],button:not([disabled]),input:not([disabled]),textarea,select")].filter(x=>x.offsetParent);if(!f.length)return;
+  if(e.shiftKey&&document.activeElement===f[0]){e.preventDefault();f.at(-1).focus()}else if(!e.shiftKey&&document.activeElement===f.at(-1)){e.preventDefault();f[0].focus()}});
+// Confirmación accesible (<dialog> nativo) en lugar de confirm(): explica la consecuencia y el botón dice la acción.
+function ask(title,text,okLabel,danger){return new Promise(res=>{const d=h("dialog",{"aria-labelledby":"dlg-t","aria-describedby":"dlg-d"},h("h2",{id:"dlg-t"},title),h("p",{id:"dlg-d"},text),
+  h("div",{class:"actions"},h("button",{type:"button",on:{click:()=>d.close("no")}},"Cancelar"),h("button",{type:"button",class:danger?"danger":"primary",on:{click:()=>d.close("si")}},okLabel)));
+  d.addEventListener("close",()=>{d.remove();res(d.returnValue==="si")});document.body.append(d);d.showModal();d.querySelector(".actions button").focus()})}
 async function route(){const[view,qs]=(location.hash.slice(1)||"resumen").split("?");const params=Object.fromEntries(new URLSearchParams(qs||""));
   try{const ov=await api("/api/overview");endpointsCache=await api("/api/endpoints");const main=shell(view,ov.open_alerts);await(RENDER[view]||RENDER.resumen)(main,params,ov)}catch(e){if(e.message!=="auth")$app.append(h("p",{class:"err"},"Error: "+e.message))}}
-window.addEventListener("hashchange",()=>{$drawer.style.display="none";route()});
+window.addEventListener("hashchange",()=>{closeDrawer();route()});
+const STATE_ES={ACTIVE:"Conectado",DISABLED:"Conectado (apagada)",STARTING:"Iniciando",DEGRADED:"Con avisos",DISCONNECTED:"Sin conexión",STOPPED:"Detenido",TAMPER_DETECTED:"Manipulación detectada"};
+// Configuración remota del agente: lo que el dashboard guarda tiene prioridad sobre el config.toml del equipo.
+const CFG_FIELDS=[["watch_paths","files","watch_paths","lines"],["removable_drives","files","removable_drives","bool"],["exclude_extra","files","exclude_extra","lines"],
+  ["capture","capture","enabled","bool"],["extensions","capture","extensions","list"],["max_mb","capture","max_mb","num"],["baseline","capture","baseline_capture","bool"],
+  ["processes","processes","enabled","bool"],["sessions","sessions","enabled","bool"],["network","windows_eventlog","network_events","bool"]];
+async function configure(e){
+  let c;try{c=await api("/api/endpoints/"+encodeURIComponent(e.id)+"/config")}catch(err){if(err.message!=="auth")say("No se pudo leer la configuración: "+err.message);return}
+  const base=(c.desired&&Object.keys(c.desired.settings).length?c.desired.settings:c.reported)||{};
+  const val=(s,k)=>(base[s]||{})[k];
+  const id=k=>"cfg-"+k;
+  const help=(k,t)=>h("span",{class:"help",id:id(k)+"-help"},t);
+  const area=(k,label,t,rows,ph)=>h("div",{class:"row"},h("label",{for:id(k)},label,help(k,t)),h("textarea",{id:id(k),rows,spellcheck:"false",placeholder:ph,"aria-describedby":id(k)+"-help"}));
+  const check=(k,label,t)=>h("label",{class:"check",for:id(k)},h("input",{type:"checkbox",id:id(k),"aria-describedby":id(k)+"-help"}),h("span",{},label,help(k,t)));
+  const errbox=h("div",{class:"errbox",role:"alert",tabindex:"-1"});
+  const all=h("input",{type:"checkbox",id:"cfg-all"});
+  const pending=c.pending,offline=c.endpoint.state==="DISCONNECTED"||c.endpoint.state==="STOPPED";
+  const status=h("div",{class:"status",role:"status"},
+    !c.desired?["Usa la configuración local del equipo (config.toml). Lo que guarde aquí la reemplaza."]:
+    pending?[badge("Pendiente","b-warn")," Guardada el "+fmt(c.desired.ts)+" por "+c.desired.who+". "+(offline?"El equipo está sin conexión: la aplicará cuando vuelva a conectarse.":"El equipo la aplicará en su próximo latido (unos 15 s).")]:
+    [badge("Aplicada","b-ok")," El equipo usa la configuración guardada el "+fmt(c.desired.ts)+" por "+c.desired.who+"."]);
+  const form=h("form",{class:"cfg",novalidate:true,on:{submit:async ev=>{ev.preventDefault();await save(false)}}},
+    errbox,
+    h("fieldset",{},h("legend",{},"1. Qué carpetas vigilar"),
+      area("watch_paths","Carpetas vigiladas","Una por línea. Use * para «cualquier usuario». Ejemplos: C:\\Intelect · C:\\Users\\*\\Desktop · C:\\Users\\*\\Documents",6,"C:\\Users\\*\\Desktop"),
+      check("removable_drives","Vigilar memorias USB y discos extraíbles","Se empiezan a vigilar al conectarlos y queda registrado cuándo se conectan y se retiran."),
+      area("exclude_extra","Ignorar además (opcional)","Carpetas o archivos que no interesan, uno por línea. Ejemplo: */Temp/* · *.tmp",3,"*/Temp/*")),
+    h("fieldset",{},h("legend",{},"2. Copias de los archivos"),
+      check("capture","Guardar una copia de cada archivo creado o modificado","La copia sirve de evidencia y se puede descargar desde «Buscar archivo». Las claves y credenciales nunca se copian."),
+      h("div",{class:"row"},h("label",{for:id("extensions")},"Tipos de archivo a copiar",help("extensions","Separados por coma. Ejemplo: .xcal, .trm, .pdf, .xlsx")),h("input",{type:"text",id:id("extensions"),spellcheck:"false","aria-describedby":id("extensions")+"-help"})),
+      h("div",{class:"row"},h("label",{for:id("max_mb")},"Tamaño máximo de cada copia (MB)",help("max_mb","De 1 a "+c.max_mb+". Los archivos más grandes se registran, pero sin copia.")),h("input",{type:"number",id:id("max_mb"),min:1,max:c.max_mb,step:1,inputmode:"numeric","aria-describedby":id("max_mb")+"-help"})),
+      check("baseline","Copiar también los archivos que ya existían","Al empezar a vigilar una carpeta se copia lo que ya tenía. Puede tardar y ocupar espacio.")),
+    h("fieldset",{},h("legend",{},"3. Qué más registrar"),
+      check("processes","Programas que se abren y se cierran","Muestra con qué programa se tocó cada archivo."),
+      check("sessions","Sesiones remotas (TeamViewer, AnyDesk, escritorio remoto)","Permite saber qué pasó durante cada conexión remota."),
+      check("network","Conexiones de red del equipo","Solo Windows. Registra muchos eventos: actívelo solo si lo necesita.")),
+    h("label",{class:"check",for:"cfg-all"},all,h("span",{},"Aplicar a todos los equipos ("+endpointsCache.length+")",h("span",{class:"help"},"Reemplaza la configuración de cada equipo registrado."))),
+    h("div",{class:"sticky"},h("button",{class:"primary"},"Guardar"),h("button",{type:"button",on:{click:closeDrawer}},"Cancelar"),
+      c.desired&&Object.keys(c.desired.settings).length?h("button",{type:"button",on:{click:()=>save(true)}},"Volver a la configuración del equipo"):null));
+  const watching=(c.watching||[]);
+  openDrawer(h("h2",{},"Configurar "+c.endpoint.hostname),
+    h("p",{class:"sub"},"Los cambios se aplican sin reiniciar y quedan registrados en el historial del equipo."),status,
+    c.reported?null:h("p",{class:"status",role:"note"},"Este agente todavía no informa su configuración (versión anterior). Actualícelo para que aplique estos cambios."),
+    h("details",{},h("summary",{},"Lo que vigila ahora ("+watching.length+" carpetas)"),watching.length?h("ul",{class:"mono"},watching.map(w=>h("li",{},w))):h("p",{class:"note"},"El equipo aún no lo ha informado.")),
+    form);
+  for(const[k,s,key,t]of CFG_FIELDS){const el=document.getElementById(id(k)),v=val(s,key);
+    if(t==="bool")el.checked=!!v;else if(t==="lines")el.value=(v||[]).map(x=>/^[A-Za-z]:\//.test(x)?x.replace(/\//g,"\\"):x).join("\n");else if(t==="list")el.value=(v||[]).join(", ");else el.value=v??""}
+  async function save(reset){
+    errbox.replaceChildren();form.querySelectorAll("[aria-invalid]").forEach(x=>x.removeAttribute("aria-invalid"));
+    const settings={};
+    if(!reset)for(const[k,s,key,t]of CFG_FIELDS){const el=document.getElementById(id(k));
+      (settings[s]??={})[key]=t==="bool"?el.checked:t==="num"?(el.value===""?null:Number(el.value)):t==="lines"?el.value.split("\n").map(x=>x.trim()).filter(Boolean):el.value.split(/[,\n;]/).map(x=>x.trim()).filter(Boolean)}
+    const toAll=all.checked;
+    if(reset&&!await ask("¿Volver a la configuración del equipo?","El equipo dejará de usar lo configurado aquí y volverá a su archivo config.toml.","Volver",false))return;
+    if(toAll&&!await ask("¿Aplicar a todos los equipos?","Se reemplazará la configuración de los "+endpointsCache.length+" equipos registrados.","Aplicar a todos",false))return;
+    const r=await fetch("/api/endpoints/"+encodeURIComponent(e.id)+"/config",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({settings:reset?{}:settings,all:toAll})});
+    if(r.status===401){showLogin();return}
+    const body=await r.json().catch(()=>({}));
+    if(!r.ok){const errs=body.errors||[body.detail||("Error "+r.status)];
+      errbox.replaceChildren(h("b",{},errs.length===1?"Hay 1 problema que corregir:":"Hay "+errs.length+" problemas que corregir:"),h("ul",{},errs.map(x=>h("li",{},x))));
+      for(const x of errs)for(const[k,s,key]of CFG_FIELDS){const label=(c.labels||{})[s+"."+key];if(label&&x.startsWith(label+":"))document.getElementById(id(k)).setAttribute("aria-invalid","true")}
+      errbox.focus();return}
+    closeDrawer();say(reset?"Listo: "+c.endpoint.hostname+" volverá a su configuración local en su próximo latido.":"Guardado"+(toAll?" para "+body.endpoints+" equipos":"")+". Cada equipo lo aplica en su próximo latido, sin reiniciar.");route()}
+}
 const hostOf=id=>(endpointsCache.find(e=>e.id===id)||{}).hostname||id||"—";
 
 function eventRow(r){const b=r.body,a=b.actor||{},res=b.resource||{};let what=res.path||a.cmdline||"";if(b.event_type.startsWith("REMOTE_"))what=[b.data.provider,b.data.remote_host,b.data.user].filter(Boolean).join(" · ");else if(!what&&b.data)what=Object.entries(b.data).filter(([,v])=>typeof v!=="object").slice(0,4).map(([k,v])=>k+"="+v).join("  ");return what}
 const EVENT_COLS=[["Hora (UTC)",r=>fmt(r.ts),"nw"],["Endpoint",r=>hostOf(r.endpoint_id)],["Evento",r=>badge(r.event_type,typeClass(r.event_type))],["Usuario",r=>r.user||"—"],["Proceso",r=>r.process||"—"],["Detalle",eventRow,"mono"],["Sesión",r=>r.body.session?badge(r.body.session.provider,"b-warn"):""],["Evid.",r=>r.evidence_sha256?badge("copia","b-ok"):""]];
 function showEvent(r){const b=r.body,rows=[["Evento",b.event_type],["Hora del evento",fmt(b.timestamp)],["Recibido en repositorio",fmt(r.received_at)],["Endpoint",hostOf(r.endpoint_id)+" ("+r.endpoint_id+")"],["Secuencia",r.seq],["Hash del evento",b.integrity.event_hash],["Hash anterior",b.integrity.previous_hash]];
   if(b.session)rows.push(["Sesión remota activa",b.session.provider+" · "+b.session.session_id+" (correlación temporal, no causal)"]);
-  $drawer.replaceChildren(h("button",{class:"small",on:{click:()=>$drawer.style.display="none"}},"Cerrar ✕"),h("h2",{},b.event_type),h("dl",{},rows.map(([k,v])=>[h("dt",{},k),h("dd",{class:"mono"},v)])),
+  openDrawer(h("h2",{},b.event_type),h("dl",{},rows.map(([k,v])=>[h("dt",{},k),h("dd",{class:"mono"},v)])),
     r.evidence_sha256?h("p",{},h("a",{href:"/api/evidence/"+r.evidence_sha256+"/download"},"Descargar evidencia "+short(r.evidence_sha256))," (la descarga queda registrada)"):(b.evidence?h("p",{class:"note"},"Sin copia de evidencia: "+(b.evidence.reason||"—")):null),
-    h("h3",{},"Registro completo"),h("pre",{},JSON.stringify(b,null,2)));$drawer.style.display="block"}
+    h("h3",{},"Registro completo"),h("pre",{},JSON.stringify(b,null,2)))}
 
 async function eventsView(main,params,title,sub,category){const f={...params};if(category)f.category=category;const types=category?[]:await api("/api/event-types");let offset=0;const body=h("div",{});
   const field=(name,label,el)=>{el.name=name;el.value=f[name]||"";return h("label",{},label,el)};
@@ -221,9 +327,19 @@ async resumen(main,_,ov){const alerts=(await api("/api/alerts")).filter(a=>!a.ac
     panel("Alertas sin atender",table([["Hora",a=>fmt(a.ts),"nw"],["Severidad",a=>badge(a.severity,SEV[a.severity])],["Endpoint",a=>a.hostname||"—"],["Alerta",a=>a.message]],alerts)),
     panel("Actividad por tipo (24 h)",table([["Tipo",r=>badge(r.event_type,typeClass(r.event_type))],["Eventos",r=>r.n]],ov.by_type_24h)),
     panel("Últimos eventos",table(EVENT_COLS,recent,showEvent)))},
-async endpoints(main){const toggle=(e,on)=>h("button",{class:"small",on:{click:async()=>{if(confirm((on?"Activar":"Desactivar")+" la auditoría en "+e.hostname+"? Quedará registrado.")){await post("/api/endpoints/"+e.id+"/audit",{enabled:on});alert("Solicitado. El agente lo aplica en su siguiente latido.");route()}}}},on?"Activar":"Desactivar");
-  main.append(h("h2",{},"Endpoints y agentes"),h("p",{class:"sub"},"Equipos registrados y estado verificable de cada agente."),
-    panel(null,table([["Equipo",e=>e.hostname],["Plataforma",e=>e.platform],["Estado",e=>badge(e.state,STATE[e.state])],["Auditoría",e=>e.enabled?"activada":"desactivada"],["Fuentes",e=>(e.detail.sources||[]).join(", ")||"—"],["Degradado",e=>Object.entries(e.detail.degraded||{}).map(([k,v])=>k+": "+v).join("; ")||"—"],["Último latido",e=>fmt(e.last_seen),"nw"],["Eventos",e=>e.last_seq],["Cola local",e=>e.spool_depth??"—"],["Desfase reloj",e=>e.clock_skew==null?"—":e.clock_skew+" s"],["Agente",e=>e.agent_version],["",e=>toggle(e,!e.enabled)]],endpointsCache)),
+async endpoints(main){
+  const n=endpointsCache.length;
+  const onoff=e=>{const want=e.desired_enabled==null?e.enabled:!!e.desired_enabled;const pend=e.desired_enabled!=null&&!!e.desired_enabled!==!!e.enabled;
+    return h("span",{},h("span",{class:"onoff "+(e.enabled?"on":"off")},e.enabled?"● Encendida":"○ Apagada"),pend?h("span",{class:"help"}," → "+(want?"encendiendo":"apagando")+"…"):null)};
+  const cfgState=e=>!e.config_desired_rev?badge("Local del equipo","b-mute"):e.config_applied_rev>=e.config_desired_rev?badge("Aplicada","b-ok"):badge("Pendiente","b-warn");
+  const toggle=e=>{const on=!e.enabled;return h("button",{type:"button",class:"small"+(on?" primary":""),"aria-label":(on?"Encender":"Apagar")+" la vigilancia en "+e.hostname,on:{click:async()=>{
+    const ok=await ask(on?"¿Encender la vigilancia en "+e.hostname+"?":"¿Apagar la vigilancia en "+e.hostname+"?",
+      on?"El equipo volverá a registrar archivos, programas y sesiones remotas.":"Mientras esté apagada, lo que pase en el equipo NO quedará registrado. El agente sigue conectado y deja constancia de quién la apagó y cuándo.",
+      on?"Encender":"Apagar",!on);
+    if(!ok)return;await post("/api/endpoints/"+e.id+"/audit",{enabled:on});say((on?"Encendido":"Apagado")+" solicitado para "+e.hostname+". El equipo lo aplica en su próximo latido (unos 15 s).");route()}}},on?"Encender":"Apagar")};
+  const conf=e=>h("button",{type:"button",class:"small","aria-label":"Configurar qué vigila "+e.hostname,on:{click:()=>configure(e)}},"Configurar");
+  main.append(h("h2",{},"Endpoints y agentes"),h("p",{class:"sub"},"Encienda o apague la vigilancia y elija qué carpetas, archivos y actividad registra cada equipo."),
+    panel(null,table([["Equipo",e=>h("b",{},e.hostname)],["Vigilancia",onoff],["Conexión",e=>badge(STATE_ES[e.state]||e.state,STATE[e.state])],["Configuración",cfgState],["Último latido",e=>fmt(e.last_seen),"nw"],["Cola local",e=>e.spool_depth??"—"],["Fuentes",e=>(e.detail.sources||[]).join(", ")||"—"],["Avisos",e=>Object.entries(e.detail.degraded||{}).map(([k,v])=>k+": "+v).join("; ")||"—"],["Agente",e=>e.agent_version],["Acciones",e=>h("div",{class:"actions"},toggle(e),conf(e))]],endpointsCache)),
     h("p",{class:"note"},"Para registrar un equipo nuevo: en el servidor ejecute «watcher-server info» para obtener el token de enrolamiento y en el equipo «watcher-agent enroll»."))},
 timeline:(m,p)=>eventsView(m,p,"Timeline de actividad","Todos los eventos observados, del más reciente al más antiguo."+(p.session?" Filtrado por la ventana de la sesión "+p.session+".":"")),
 procesos:(m,p)=>eventsView(m,p,"Explorador de procesos","Procesos iniciados en los equipos auditados.","processes"),

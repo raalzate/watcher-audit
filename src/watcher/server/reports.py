@@ -118,7 +118,12 @@ def describe(ev: dict) -> str:
     if t == "AUDIT_STARTED":
         return "Se activó la auditoría"
     if t == "CONFIG_CHANGED":
-        return "Cambió la configuración del agente"
+        origen = {"dashboard": " desde el dashboard", "config.toml": " en el archivo config.toml del equipo"}
+        cambios = "; ".join(d.get("changes") or [])
+        return (f"Cambió la configuración del agente{origen.get(d.get('by'), '')}"
+                + (f": {cambios}" if cambios else ""))
+    if t == "CONFIG_REJECTED":
+        return "El agente rechazó una configuración inválida: " + "; ".join(d.get("errors") or [])
     if t == "BASELINE_COMPLETED":
         return f"El agente terminó de revisar las carpetas vigiladas ({d.get('files', '?')} archivos)"
     if t == "TAMPER_DETECTED":

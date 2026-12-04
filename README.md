@@ -119,6 +119,33 @@ tiene prioridad. Los repositorios ya instalados conservan la contraseña que ten
   `eventos.csv` para Excel en español, la carpeta `archivos` con las copias y `manifiesto.txt` con el SHA-256 de
   todo. Cada copia incluida queda en el registro de accesos a evidencias.
 
+## Encender, apagar y configurar desde el dashboard
+
+En **Endpoints y agentes** cada equipo muestra si la vigilancia está **Encendida** o **Apagada** y tiene dos
+botones:
+
+- **Encender / Apagar**: pide confirmación y explica la consecuencia. El agente lo aplica en su próximo
+  latido (unos 15 s) y registra `AUDIT_STARTED` / `AUDIT_STOPPED` con quién lo hizo.
+- **Configurar**: abre un panel con lenguaje sencillo para elegir:
+  - qué carpetas vigilar (una por línea; `*` sirve para «cualquier usuario», p. ej. `C:\Users\*\Desktop`),
+    memorias USB y qué ignorar;
+  - si se guardan copias, de qué tipos de archivo (`.xcal, .trm, .pdf`) y hasta qué tamaño (1–100 MB);
+  - si se registran programas, sesiones remotas y conexiones de red.
+
+  Se puede aplicar a un equipo o a todos. El agente aplica los cambios **sin reiniciar** y deja un evento
+  `CONFIG_CHANGED` con lo que cambió; si la configuración no es válida la rechaza con `CONFIG_REJECTED`. La
+  columna **Configuración** dice si ya está *Aplicada* o *Pendiente*, y el panel muestra lo que el equipo vigila
+  ahora.
+
+Prioridad: lo guardado en el dashboard reemplaza a `config.toml` del equipo (se guarda en
+`remote_config.json` junto a él). **Volver a la configuración del equipo** lo deshace. El historial de cambios
+no se puede borrar ni modificar. Por seguridad no se pueden cambiar a distancia la dirección del servidor, los
+certificados ni la lista de archivos sensibles que nunca se copian.
+
+El dashboard sigue pautas de accesibilidad: navegación completa con teclado (Tab, Esc cierra paneles), foco
+visible, enlace «Saltar al contenido», etiquetas y ayudas en cada campo, resumen de errores que se anuncia a
+lectores de pantalla y avisos de estado sin ventanas emergentes.
+
 ## Estados del agente
 
 `DISABLED` · `STARTING` · `ACTIVE` · `DEGRADED` (alguna fuente falló) · `DISCONNECTED` (sin repositorio; los eventos

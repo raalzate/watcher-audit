@@ -25,7 +25,7 @@ _SHA = re.compile(r"^[0-9a-f]{64}$")
 # Contraseña del dashboard cuando no hay una guardada ni WATCHER_ADMIN_PASSWORD. Cámbiela con
 # «watcher-server set-password» en cuanto el servidor sea accesible por la red.
 DEFAULT_ADMIN_PASSWORD = "1234568"
-IMMUTABLE = ("events", "evidence", "checkpoints", "evidence_access", "admin_actions")
+IMMUTABLE = ("events", "evidence", "checkpoints", "evidence_access", "admin_actions", "endpoint_config")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS endpoints (
@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 CREATE TABLE IF NOT EXISTS sessions (
   endpoint_id TEXT, session_id TEXT, provider TEXT, started TEXT, ended TEXT, user TEXT, remote TEXT,
   detail TEXT, PRIMARY KEY(endpoint_id, session_id));
+CREATE TABLE IF NOT EXISTS endpoint_config (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, endpoint_id TEXT, ts TEXT, who TEXT, settings TEXT);
 CREATE TABLE IF NOT EXISTS alerts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, endpoint_id TEXT, kind TEXT, severity TEXT, message TEXT,
   event_id TEXT, acknowledged_at TEXT, acknowledged_by TEXT);
@@ -99,6 +101,22 @@ def _stream_name(hostname: str, prefix: str) -> str:
     """2026-11-20T01 -> HOST/2026/11/20/01h · 2026-11-20 -> HOST/2026/11/20 (como los streams de CloudWatch)."""
     date, _, hour = prefix.partition("T")
     return f"{hostname}/{date.replace('-', '/')}" + (f"/{hour}h" if hour else "")
+
+
+MAX_DETAIL = 32000
+
+
+def _detail_json(detail) -> str:
+    """El detalle del latido, siempre como JSON válido: si es muy grande se quitan campos, nunca se corta."""
+    detail = dict(detail) if isinstance(detail, dict) else {}
+    text = json.dumps(detail)
+    for key in ("watching", "config", "degraded"):
+        if len(text) <= MAX_DETAIL:
+            break
+        detail.pop(key, None)
+        detail["truncated"] = True
+        text = json.dumps(detail)
+    return text if len(text) <= MAX_DETAIL else json.dumps({"truncated": True})
 
 
 class Store:
@@ -208,10 +226,29 @@ class Store:
             self.x("UPDATE endpoints SET last_seen=?, reported_state=?, enabled=?, detail=?, spool_depth=?,"
                    " clock_skew=?, agent_version=?, disconnected=0, stopped=0 WHERE id=?",
                    (now, str(body.get("state"))[:30], int(bool(body.get("enabled"))),
-                    json.dumps(body.get("detail") or {})[:4000], body.get("spool_depth"), skew,
+                    _detail_json(body.get("detail")), body.get("spool_depth"), skew,
                     str(body.get("version"))[:50], endpoint_id))
-        return {"server_time": iso(), "desired_rev": ep["desired_rev"], "desired_by": ep["desired_by"],
-                "desired_enabled": None if ep["desired_enabled"] is None else bool(ep["desired_enabled"])}
+        out = {"server_time": iso(), "desired_rev": ep["desired_rev"], "desired_by": ep["desired_by"],
+               "desired_enabled": None if ep["desired_enabled"] is None else bool(ep["desired_enabled"])}
+        cfg = self.desired_config(endpoint_id)
+        if cfg:
+            out |= {"config_rev": cfg["rev"], "config": cfg["settings"]}
+        return out
+
+    # ------------------------------------------------------------ configuración remota (historial append-only)
+    def desired_config(self, endpoint_id: str) -> dict | None:
+        rows = self.q("SELECT id, ts, who, settings FROM endpoint_config WHERE endpoint_id=? ORDER BY id DESC LIMIT 1",
+                      (endpoint_id,))
+        if not rows:
+            return None
+        r = rows[0]
+        return {"rev": r["id"], "ts": r["ts"], "who": r["who"], "settings": json.loads(r["settings"])}
+
+    def push_config(self, endpoint_id: str, settings: dict, who: str) -> int:
+        with self.lock:
+            cur = self.db.execute("INSERT INTO endpoint_config(endpoint_id, ts, who, settings) VALUES(?,?,?,?)",
+                                  (endpoint_id, iso(), who, json.dumps(settings)))
+            return cur.lastrowid
 
     # ------------------------------------------------------------ ingest
     @staticmethod
@@ -333,12 +370,16 @@ class Store:
     # ------------------------------------------------------------ queries
     def endpoints(self) -> list[dict]:
         out = []
+        cfg_rev = {r["endpoint_id"]: r["rev"] for r in
+                   self.q("SELECT endpoint_id, MAX(id) AS rev FROM endpoint_config GROUP BY endpoint_id")}
         for ep in self.q("SELECT * FROM endpoints ORDER BY hostname"):
             ep.pop("api_key_hash")
             ep["state"] = ("STOPPED" if ep["stopped"] else "DISCONNECTED") if (ep["disconnected"] or ep["stopped"]) \
                 else ep["reported_state"]
             ep["detail"] = json.loads(ep["detail"] or "{}")
             ep["last_seen"] = iso(ep["last_seen"]) if ep["last_seen"] else None
+            ep["config_desired_rev"] = cfg_rev.get(ep["id"], 0)
+            ep["config_applied_rev"] = ep["detail"].get("config_rev", 0)
             out.append(ep)
         return out
 

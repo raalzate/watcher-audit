@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 
 from .. import __version__
+from ..common import remote_config
 from ..common.chain import iso
 from .config import default_home, load_config, load_credentials
 from .evidence import Capturer
@@ -49,7 +50,7 @@ def _code_hash() -> str:
 class Agent:
     def __init__(self, home: Path | str | None = None):
         self.home = Path(home) if home else default_home()
-        self.cfg = load_config(self.home)
+        self.cfg = self._load_effective_config()
         creds = load_credentials(self.home)
         if not creds:
             raise NotEnrolled(f"no credentials in {self.home}; run `watcher-agent enroll` first")
@@ -148,6 +149,54 @@ class Agent:
             "agent": {"version": __version__, "platform": sys.platform},
         }
         return self.spool.append(event)
+
+    # ------------------------------------------------------------------ config
+    REMOTE_CONFIG = "remote_config.json"   # lo enviado desde el dashboard; tiene prioridad sobre config.toml
+
+    def _remote(self) -> dict:
+        try:
+            data = json.loads((self.home / self.REMOTE_CONFIG).read_text(encoding="utf-8"))
+            clean, errors = remote_config.validate(data.get("settings"))
+            return {"rev": int(data.get("rev", 0)), "settings": {} if errors else clean}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return {"rev": 0, "settings": {}}
+
+    def _load_effective_config(self) -> dict:
+        return remote_config.apply(load_config(self.home), self._remote()["settings"])
+
+    def receive_remote_config(self, rev: int, settings) -> None:
+        """Llamado desde el latido. Solo guarda; el bucle principal la aplica (las fuentes no son thread-safe)."""
+        clean, errors = remote_config.validate(settings)
+        if errors:
+            self.emit("CONFIG_REJECTED", force=True, data={"rev": rev, "errors": errors[:10]})
+            self.spool.kv_set("config_rev", str(rev))   # no reintentar una configuración inválida
+            return
+        tmp = self.home / (self.REMOTE_CONFIG + ".tmp")
+        tmp.write_text(json.dumps({"rev": rev, "settings": clean}, indent=2), encoding="utf-8")
+        os.replace(tmp, self.home / self.REMOTE_CONFIG)
+        self.spool.kv_set("config_pending", str(rev))
+
+    def reload_config(self, by: str, rev: int | None = None) -> None:
+        """Aplica la configuración sin reiniciar el servicio: reinicia solo las fuentes de auditoría."""
+        before = remote_config.effective(self.cfg)
+        self.cfg = self._load_effective_config()
+        self.capturer = Capturer(self.cfg, self.spool, self.data_dir / "staging")
+        after = remote_config.effective(self.cfg)
+        if self.enabled:
+            self.deactivate(by, announce=False)
+            self.activate(f"config:{by}")
+        if rev is not None:
+            self.spool.kv_set("config_rev", str(rev))
+        self.emit("CONFIG_CHANGED", force=True, data={
+            "by": by, "rev": rev, "changes": remote_config.diff(before, after),
+            "config_sha256": _file_hash(self.home / "config.toml"), "applied": "now"})
+        self.log(f"config reloaded by {by} (rev {rev})")
+
+    def config_report(self) -> dict:
+        files = next((s for s in self.sources if s.name == "files"), None)
+        return {"config_rev": int(self.spool.kv_get("config_rev", "0") or 0),
+                "config": remote_config.effective(self.cfg),
+                "watching": list(getattr(files, "roots", []) or [])}
 
     # ------------------------------------------------------------------ state
     def state(self) -> str:
@@ -287,13 +336,15 @@ class Agent:
                     self.emit("SOURCE_FAILED", data={"source": source.name, "error": "thread died"}, force=True)
             if tick % 5 == 0:
                 spool.kv_set("last_alive", iso())
+            pending = spool.kv_get("config_pending")
+            if pending:
+                spool.kv_set("config_pending", "")
+                self.reload_config("dashboard", int(pending))
             if tick % interval == 0:
                 new_config = _file_hash(self.home / "config.toml")
                 if new_config != config_hash:
-                    self.emit("CONFIG_CHANGED", force=True, data={
-                        "previous_sha256": config_hash, "current_sha256": new_config,
-                        "note": "takes effect at next agent restart"})
                     config_hash = new_config
+                    self.reload_config("config.toml")   # se aplica ya, sin reiniciar el agente
                 new_code = _code_hash()
                 if new_code != code_hash:
                     self.tamper = True
@@ -357,7 +408,8 @@ class Agent:
         status, resp = self.client.request("POST", "/api/v1/heartbeat", body={
             "state": self.state(), "enabled": self.enabled, "agent_time": iso(), "version": __version__,
             "spool_depth": self.spool.count, "dropped": self.dropped,
-            "detail": {"sources": [s.name for s in self.sources], "degraded": self.degraded}})
+            "detail": {"sources": [s.name for s in self.sources], "degraded": self.degraded,
+                       **self.config_report()}})
         if status != 200:
             raise TransportError(f"heartbeat rejected: HTTP {status} {resp}")
         rev = resp.get("desired_rev", 0)
@@ -365,6 +417,10 @@ class Agent:
             self.spool.kv_set("desired_rev", str(rev))  # a dashboard toggle is applied once
             self.spool.kv_set("enabled_by", f"dashboard:{resp.get('desired_by') or 'admin'}")
             self.spool.kv_set("enabled", "1" if resp["desired_enabled"] else "0")
+        config_rev = resp.get("config_rev") or 0
+        if config_rev > int(self.spool.kv_get("config_rev", "0") or 0) and \
+                str(config_rev) != (self.spool.kv_get("config_pending") or ""):
+            self.receive_remote_config(config_rev, resp.get("config"))
 
     def _flush_events(self, timeout: float | None = None) -> None:
         resyncs = 0

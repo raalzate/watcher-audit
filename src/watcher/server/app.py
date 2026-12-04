@@ -14,6 +14,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from ..common import remote_config
 from . import reports
 from .store import _SHA, LOG_GROUP_KEYS, Store
 
@@ -181,6 +182,35 @@ def create_app(data_dir: Path | str, *, heartbeat_timeout: float = 45, checkpoin
                 (int(enabled), who, endpoint_id))
         store.admin_action(who, "AUDIT_ENABLE" if enabled else "AUDIT_DISABLE", {"endpoint": endpoint_id}, ip(request))
         return {"ok": True, "note": "the agent applies it at its next heartbeat and records AUDIT_STARTED/AUDIT_STOPPED"}
+
+    @app.get("/api/endpoints/{endpoint_id}/config")
+    def get_config(endpoint_id: str, _: str = Depends(admin)):
+        ep = next((e for e in store.endpoints() if e["id"] == endpoint_id), None)
+        if not ep:
+            raise HTTPException(404, "unknown endpoint")
+        detail = ep.get("detail") or {}
+        desired = store.desired_config(endpoint_id)
+        return {"endpoint": {"id": ep["id"], "hostname": ep["hostname"], "platform": ep["platform"],
+                             "state": ep["state"], "enabled": ep["enabled"], "last_seen": ep["last_seen"]},
+                "desired": desired, "reported": detail.get("config"), "applied_rev": detail.get("config_rev", 0),
+                "watching": detail.get("watching", []),
+                "pending": bool(desired and desired["rev"] > (detail.get("config_rev") or 0)),
+                "labels": remote_config.LABELS, "max_mb": remote_config.MAX_EVIDENCE_MB}
+
+    @app.post("/api/endpoints/{endpoint_id}/config")
+    async def set_config(endpoint_id: str, request: Request, who: str = Depends(admin)):
+        body = await request.json()
+        settings, errors = remote_config.validate(body.get("settings"))
+        if errors:
+            return JSONResponse({"detail": "La configuración tiene errores.", "errors": errors}, status_code=422)
+        targets = [e["id"] for e in store.endpoints()] if body.get("all") else [endpoint_id]
+        if not body.get("all") and not store.q("SELECT 1 FROM endpoints WHERE id=?", (endpoint_id,)):
+            raise HTTPException(404, "unknown endpoint")
+        revs = {t: store.push_config(t, settings, who) for t in targets}
+        store.admin_action(who, "CONFIG_PUSH" if settings else "CONFIG_RESET",
+                           {"endpoints": targets, "settings": settings}, ip(request))
+        return {"ok": True, "revs": revs, "endpoints": len(targets),
+                "note": "Cada agente la aplica en su próximo latido, sin reiniciar."}
 
     def filters(request: Request) -> dict:
         return {k: v for k, v in request.query_params.items()
