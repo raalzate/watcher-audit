@@ -1,6 +1,13 @@
 <#
 Watcher - instalacion en Windows con uv. No hace falta instalar Python: uv baja el suyo.
 
+  Sin clonar nada (baja la ultima release de GitHub y sigue igual que abajo):
+       irm https://github.com/raalzate/watcher-audit/releases/latest/download/install.ps1 | iex
+     Con opciones:
+       & ([scriptblock]::Create((irm https://github.com/raalzate/watcher-audit/releases/latest/download/install.ps1))) -Modo agente -Server https://REPO:8443 -Token TOKEN -CaFile ca.pem
+     Una version concreta: agregue -Version 0.2.0
+
+  Desde una copia del repo:
   1) Probar todo en ESTE equipo (repositorio + agente, solo loopback, sin TLS):
        powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 
@@ -10,7 +17,7 @@ Watcher - instalacion en Windows con uv. No hace falta instalar Python: uv baja 
   3) Agente en cada equipo auditado (el modo repositorio imprime este comando ya armado):
        powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -Modo agente -Server https://REPO:8443 -Token TOKEN -CaFile ca.pem
 
-  Desinstalar: powershell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1
+  Desinstalar: powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\Watcher\uninstall.ps1"   (agregue -BorrarDatos para quitar tambien las evidencias)
 
 Si no se abre como Administrador, se relanza elevado. Todo queda en C:\Program Files\Watcher
 (uv, Python y el entorno), asi el servicio SYSTEM no depende del perfil de ningun usuario.
@@ -24,9 +31,11 @@ param(
   [int]$Puerto = 8443,
   [string]$TlsCert = '',
   [string]$TlsKey = '',
-  [string]$PythonVersion = '3.12'
+  [string]$PythonVersion = '3.12',
+  [string]$Version = 'latest'
 )
 $ErrorActionPreference = 'Stop'
+$GitHubRepo = 'raalzate/watcher-audit'
 
 # Compatibilidad con la forma anterior: install.ps1 -Server URL -Token TOKEN  => modo agente.
 if (-not $PSBoundParameters.ContainsKey('Modo') -and $Server) { $Modo = 'agente' }
@@ -37,11 +46,38 @@ foreach ($n in 'CaFile', 'TlsCert', 'TlsKey') {
   if ($v) { Set-Variable $n (Resolve-Path -LiteralPath $v).Path }
 }
 
+# Ejecutado con "irm ... | iex" (o fuera de una copia del repo): bajar la release, comprobar su SHA-256
+# y seguir con el install.ps1 que viene dentro. Asi la elevacion y las rutas funcionan igual que en el repo.
+$raiz = if ($PSScriptRoot) { Join-Path $PSScriptRoot '..\..' } else { $null }
+if (-not $raiz -or -not (Test-Path (Join-Path $raiz 'pyproject.toml'))) {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $ProgressPreference = 'SilentlyContinue'   # en PS 5.1 la barra de progreso hace lentisima la descarga
+  $base = if ($Version -eq 'latest') { "https://github.com/$GitHubRepo/releases/latest/download" }
+          else { "https://github.com/$GitHubRepo/releases/download/v$($Version.TrimStart('v'))" }
+  $tmp = Join-Path $env:TEMP ('watcher-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+  New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+  Write-Host "==> Descargando Watcher ($Version) de github.com/$GitHubRepo" -ForegroundColor Cyan
+  $zip = Join-Path $tmp 'watcher.zip'
+  Invoke-WebRequest "$base/watcher.zip" -OutFile $zip -UseBasicParsing
+  $sums = (Invoke-WebRequest "$base/SHA256SUMS" -UseBasicParsing).Content
+  if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
+  $esperado = ([regex]::Match($sums, '(?m)^([0-9a-fA-F]{64})\s+\*?watcher\.zip\s*$')).Groups[1].Value
+  $real = (Get-FileHash $zip -Algorithm SHA256).Hash
+  if (-not $esperado -or $real -ne $esperado.ToUpper()) { throw "El SHA-256 de watcher.zip no coincide con SHA256SUMS: descarga corrupta o alterada." }
+  Expand-Archive $zip -DestinationPath $tmp -Force
+  $interno = Join-Path $tmp 'watcher\deploy\windows\install.ps1'
+  $pasar = @{}
+  foreach ($k in $PSBoundParameters.Keys) { $pasar[$k] = Get-Variable $k -ValueOnly }
+  if ($PSBoundParameters.ContainsKey('Modo') -or $Modo -ne 'demo') { $pasar['Modo'] = $Modo }
+  & $interno @pasar
+  return
+}
+
 $esAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $esAdmin) {
   $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-File', "`"$PSCommandPath`"",
-            '-Modo', $Modo, '-Puerto', $Puerto, '-PythonVersion', $PythonVersion)
+            '-Modo', $Modo, '-Puerto', $Puerto, '-PythonVersion', $PythonVersion, '-Version', $Version)
   foreach ($n in 'Server', 'Token', 'CaFile', 'TlsCert', 'TlsKey') {
     $v = Get-Variable $n -ValueOnly
     if ($v) { $argv += "-$n"; $argv += "`"$v`"" }
@@ -276,6 +312,9 @@ function Instalar-Agente([string]$Url, [string]$Tok, [string]$Ca) {
 
 # ---------------------------------------------------------------- main
 Detener-Todo
+New-Item -ItemType Directory -Force -Path $AppDir | Out-Null
+# El desinstalador queda junto al programa: no hace falta guardar el repo ni volver a descargarlo.
+Copy-Item -LiteralPath (Join-Path $Repo 'deploy\windows\uninstall.ps1') (Join-Path $AppDir 'uninstall.ps1') -Force
 $script:Uv = @(Asegurar-Uv)[-1]   # [-1]: la ruta, aunque algo se cuele en la salida
 
 switch ($Modo) {
@@ -308,9 +347,10 @@ switch ($Modo) {
       Write-Host '            (para que el navegador confie: Import-Certificate -FilePath ca.pem -CertStoreLocation Cert:\LocalMachine\Root)'
     }
     Write-Host ''
-    Write-Host 'En cada equipo auditado, con este repo y ca.pem copiados:' -ForegroundColor Yellow
-    Write-Host "  powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -Modo agente -Server $url -Token $($r.Token) -CaFile ca.pem"
-    Write-Host '  (macOS: sudo deploy/macos/install.sh URL TOKEN ca.pem)'
+    $verArg = if ($Version -ne 'latest') { " -Version $Version" } else { '' }
+    Write-Host 'En cada equipo auditado, PowerShell como Administrador, en la carpeta donde copio ca.pem:' -ForegroundColor Yellow
+    Write-Host "  & ([scriptblock]::Create((irm https://github.com/$GitHubRepo/releases/latest/download/install.ps1))) -Modo agente -Server $url -Token $($r.Token) -CaFile ca.pem$verArg"
+    Write-Host '  (macOS: curl -fsSL https://github.com/'"$GitHubRepo"'/releases/latest/download/install-macos.sh | sudo bash -s -- URL TOKEN ca.pem)'
   }
   'agente' {
     Instalar-Paquete 'windows'

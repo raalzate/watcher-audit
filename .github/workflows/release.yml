@@ -1,0 +1,70 @@
+# Release: una etiqueta v* publica en GitHub Releases todo lo que necesitan los instaladores de una línea.
+#   git tag v0.2.0 && git push origin v0.2.0
+# Assets (nombres fijos: /releases/latest/download/<nombre> siempre apunta a la última versión):
+#   watcher.zip / watcher.tar.gz   código del tag (lo que instalan install.ps1 / install-macos.sh)
+#   install.ps1 / install-macos.sh instaladores de una línea
+#   watcher_audit-*.whl            para quien prefiera `uv pip install` / `pip install`
+#   SHA256SUMS                     los instaladores rechazan una descarga que no coincida
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      # La etiqueta y pyproject.toml dicen la misma versión, o no hay release.
+      - name: Tag matches pyproject version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml | head -1)
+          if [ "$tag" != "$ver" ]; then
+            echo "La etiqueta $GITHUB_REF_NAME no coincide con pyproject.toml (version = \"$ver\")." >&2
+            exit 1
+          fi
+
+      # Lo mismo que corre en CI: no se publica algo que no pasa las pruebas.
+      - name: Tests
+        run: uv run --python 3.12 --extra server --extra dev pytest -q
+
+      - name: Build artifacts
+        run: |
+          mkdir -p out
+          git archive --format=zip    --prefix=watcher/ -o out/watcher.zip    "$GITHUB_REF_NAME"
+          git archive --format=tar.gz --prefix=watcher/ -o out/watcher.tar.gz "$GITHUB_REF_NAME"
+          uv build --wheel --out-dir out
+          cp deploy/windows/install.ps1 out/install.ps1
+          cp deploy/macos/install.sh   out/install-macos.sh
+          (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+
+      # Las notas salen de CHANGELOG.md, no de los commits: quien instala lee qué cambió para él.
+      # Sin sección para la versión la release falla, así documentar no depende de acordarse.
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '
+            $0 ~ "^## " v "( |$)" { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > RELEASE_BODY.md
+          if [ ! -s RELEASE_BODY.md ]; then
+            echo "CHANGELOG.md no tiene una sección '## $version — <fecha>' para esta etiqueta." >&2
+            exit 1
+          fi
+          cat deploy/release-notes-footer.md >> RELEASE_BODY.md
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          body_path: RELEASE_BODY.md
+          generate_release_notes: false

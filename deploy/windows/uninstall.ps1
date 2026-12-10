@@ -2,10 +2,10 @@
 Retira Watcher de este equipo.
 
   Desinstalar, conservando datos y evidencias en C:\ProgramData:
-      powershell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1
+      powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\Watcher\uninstall.ps1"        (lo deja ahi el instalador)
 
   Quitar TODO (tambien evidencias, linea de tiempo e identidad del equipo; no se puede deshacer):
-      powershell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1 -BorrarDatos
+      powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\Watcher\uninstall.ps1" -BorrarDatos
 
   -Si salta la confirmacion de -BorrarDatos (para scripts).
 #>
@@ -17,6 +17,7 @@ $ErrorActionPreference = 'Stop'
 $esAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $esAdmin) {
+  if (-not $PSCommandPath) { throw 'Abra PowerShell como Administrador y repita el comando.' }
   $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-File', "`"$PSCommandPath`"")
   if ($BorrarDatos) { $argv += '-BorrarDatos' }
   if ($Si) { $argv += '-Si' }
