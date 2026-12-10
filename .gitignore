@@ -7,3 +7,4 @@ dist/
 /dev-home/
 /server-data/
 .serena/
+.playwright-mcp/

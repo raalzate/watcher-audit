@@ -66,12 +66,52 @@ table.logs tr.open td.msg{white-space:pre-wrap;word-break:break-all}
 table.logs tr.detail td{background:var(--bg);padding:8px 12px 12px 36px}
 table.logs tr.detail pre{margin:0;font:12px/1.45 var(--mono);white-space:pre-wrap;word-break:break-all}
 @media(max-width:760px){table.logs th:nth-child(2){width:150px}}
+/* Buscar archivo */
+.search-big{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}.search-big input[type=search]{flex:1;min-width:260px;font-size:16px;padding:9px 12px}
+.file{background:var(--panel);border:1px solid var(--line);border-radius:8px;margin-bottom:14px}
+.file>header{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.file>header b{font-size:15px;word-break:break-all}.file .meta{padding:8px 14px}
+.file .meta dl{grid-template-columns:130px 1fr;margin:0}.file td.ses{color:var(--warn);font-weight:600}
+/* Accesibilidad y configuración */
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.skip{position:absolute;left:8px;top:-60px;background:var(--accent);color:#fff;padding:8px 12px;border-radius:6px;z-index:20}.skip:focus{top:8px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+nav button.link{display:block;width:100%;text-align:left;border:0;border-left:3px solid transparent;border-radius:0;background:none;padding:7px 16px}
+nav button.link:hover{background:var(--chip)}
+#aviso:not(:empty){position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:8px;z-index:30;max-width:90vw}
+.actions{display:flex;gap:6px;flex-wrap:wrap}
+.onoff{font-weight:700}.onoff.on{color:var(--ok)}.onoff.off{color:var(--bad)}
+dialog{border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--ink);max-width:min(480px,92vw);padding:20px}
+dialog::backdrop{background:#0007}dialog h2{font-size:18px;margin-bottom:8px}dialog .actions{justify-content:flex-end;margin-top:16px}
+button.danger{background:var(--bad);border-color:var(--bad);color:#fff}
+.cfg fieldset{border:1px solid var(--line);border-radius:8px;margin:0 0 14px;padding:10px 14px 14px}
+.cfg legend{font-weight:700;padding:0 6px}
+.cfg .row{margin:10px 0}.cfg .row>label{font-size:13px;color:var(--ink);font-weight:600}
+.cfg textarea,.cfg input[type=text],.cfg input[type=number]{font:13px/1.4 var(--mono);width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+.cfg input[type=number]{width:110px;font-family:inherit}
+.cfg .check{display:flex;flex-direction:row;gap:8px;align-items:flex-start;font-size:13px;color:var(--ink);margin:10px 0}
+.cfg .check input{width:18px;height:18px;margin:1px 0 0;flex:none}
+.cfg .help{display:block;font-size:12px;color:var(--mute);margin-top:3px;font-weight:400}
+.cfg [aria-invalid=true]{border-color:var(--bad);outline:1px solid var(--bad)}
+.errbox{border:2px solid var(--bad);border-radius:8px;padding:10px 14px;margin-bottom:14px}.errbox:empty{display:none}
+.errbox ul{margin:6px 0 0;padding-left:18px}
+.status{border-radius:8px;padding:10px 14px;margin:10px 0 14px;background:var(--chip)}
+.sticky{position:sticky;bottom:-18px;background:var(--panel);padding:12px 0;border-top:1px solid var(--line);display:flex;gap:8px;flex-wrap:wrap}
+a.card{color:inherit;text-decoration:none}a.card:hover{border-color:var(--accent)}
+tr.click:focus-visible{outline-offset:-3px}
+.loading{color:var(--mute);padding:20px 0}.loading::before{content:"";display:inline-block;width:12px;height:12px;margin-right:8px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-1px}
+@keyframes spin{to{transform:rotate(360deg)}}
+.refresh{float:right;font-size:12px;color:var(--mute);display:flex;gap:6px;align-items:center}
+button[aria-busy=true]{opacity:.6;cursor:progress}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @media(max-width:760px){body{flex-direction:column}nav{width:100%;height:auto;position:static;display:flex;flex-wrap:wrap;padding:8px}nav h1{width:100%}nav a{border-left:0;padding:5px 10px}main{padding:14px 16px}}
 </style>
 </head>
 <body>
+<a class="skip" href="#contenido" onclick="event.preventDefault();document.getElementById('contenido')?.focus()">Saltar al contenido</a>
 <div id="app" style="display:contents"></div>
-<div id="drawer"></div>
+<div id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1"></div>
+<div id="aviso" role="status" aria-live="polite"></div>
 <script>
 "use strict";
 // All data shown here originates on audited endpoints (file names, command lines) and is untrusted:
@@ -80,43 +120,158 @@ const h=(tag,attrs={},...kids)=>{const e=document.createElement(tag);for(const[k
 const $app=document.getElementById("app"),$drawer=document.getElementById("drawer");
 async function api(path,opts={}){const r=await fetch(path,{credentials:"same-origin",...opts,headers:opts.body?{"Content-Type":"application/json"}:{}});if(r.status===401){showLogin();throw new Error("auth")}if(!r.ok)throw new Error((await r.json().catch(()=>({}))).detail||("HTTP "+r.status));return r.json()}
 const post=(p,b)=>api(p,{method:"POST",body:JSON.stringify(b||{})});
-const fmt=t=>t?t.replace("T"," ").replace(/\.\d+Z$|Z$/," UTC"):"—";
+const pad=n=>String(n).padStart(2,"0");
+const toDate=t=>{if(!t)return null;const d=new Date(/[Zz]|[+-]\d\d:?\d\d$/.test(t)?t:t+"Z");return isNaN(d)?null:d};
+const localStr=d=>pad(d.getDate())+"/"+pad(d.getMonth()+1)+"/"+d.getFullYear()+" "+pad(d.getHours())+":"+pad(d.getMinutes())+":"+pad(d.getSeconds());
+// Horas en la zona del navegador; el valor UTC exacto queda en el tooltip.
+const fmt=t=>{const d=toDate(t);return d?h("time",{datetime:d.toISOString(),title:t.replace("T"," ")+" (UTC)"},localStr(d)):"—"};
+const fmtText=t=>{const d=toDate(t);return d?localStr(d):"—"};
+const ago=t=>{const d=toDate(t);if(!d)return"—";const s=Math.max(0,Math.round((Date.now()-d)/1000));const txt=s<60?"hace "+s+" s":s<3600?"hace "+Math.round(s/60)+" min":s<86400?"hace "+Math.round(s/3600)+" h":"hace "+Math.round(s/86400)+" d";return h("time",{datetime:d.toISOString(),title:localStr(d)},txt)};
+// <input type=datetime-local> trabaja en hora local; la API filtra en UTC.
+const utcToLocalInput=v=>{const d=toDate(v);return d?d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+"T"+pad(d.getHours())+":"+pad(d.getMinutes()):""};
+const localInputToUtc=v=>v?new Date(v).toISOString().slice(0,19):"";
 const short=s=>s?s.slice(0,12)+"…":"—";
 const bytes=n=>n==null?"—":n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB";
 const STATE={ACTIVE:"b-ok",DISABLED:"b-mute",STARTING:"b-warn",DEGRADED:"b-warn",DISCONNECTED:"b-bad",STOPPED:"b-bad",TAMPER_DETECTED:"b-bad"};
 const SEV={critical:"b-bad",high:"b-bad",medium:"b-warn",info:"b-mute"};
-const badge=(t,c)=>h("span",{class:"badge "+(c||"")},t);
+const badge=(t,c,title)=>h("span",{class:"badge "+(c||""),title},t);
+const EV_ES={FILE_CREATED:"Archivo creado",FILE_MODIFIED:"Archivo modificado",FILE_DELETED:"Archivo borrado",FILE_MOVED:"Archivo movido",FILE_RENAMED:"Archivo renombrado",FILE_COPIED:"Archivo copiado",DIRECTORY_CREATED:"Carpeta creada",
+  PROCESS_STARTED:"Programa abierto",POWERSHELL_SCRIPTBLOCK:"Script de PowerShell",NETWORK_CONNECTION:"Conexión de red",
+  REMOTE_SESSION_STARTED:"Sesión remota iniciada",REMOTE_SESSION_ENDED:"Sesión remota terminada",REMOTE_AUTHENTICATION:"Inicio de sesión remoto",REMOTE_CONNECTION_LOST:"Sesión remota perdida",REMOTE_TRANSFER_DETECTED:"Transferencia remota",
+  REMOVABLE_MEDIA_CONNECTED:"USB conectado",REMOVABLE_MEDIA_REMOVED:"USB retirado",WATCH_PATH_ADDED:"Carpeta vigilada añadida",WATCH_PATH_REMOVED:"Carpeta vigilada quitada",BASELINE_COMPLETED:"Inventario inicial completo",
+  AGENT_STARTED:"Agente iniciado",AGENT_STOPPED:"Agente detenido",AGENT_UNCLEAN_SHUTDOWN:"Apagado inesperado",AGENT_DISCONNECTED:"Agente sin conexión",AGENT_RECONNECTED:"Agente reconectado",
+  AUDIT_STARTED:"Vigilancia encendida",AUDIT_STOPPED:"Vigilancia apagada",CONFIG_CHANGED:"Configuración cambiada",CONFIG_REJECTED:"Configuración rechazada",
+  TAMPER_DETECTED:"Manipulación detectada",CHAIN_BREAK:"Cadena rota",CHAIN_RESYNC:"Cadena resincronizada",EVENTS_DROPPED:"Eventos perdidos",SPOOL_RECOVERED:"Cola recuperada",SOURCE_FAILED:"Fuente con fallos",CLOCK_SKEW:"Reloj desfasado",EVIDENCE_REJECTED:"Copia rechazada"};
+const evName=t=>EV_ES[t]||t;
+const evBadge=r=>{const t=typeof r==="string"?r:r.event_type;return badge(evName(t),typeClass(t),t)};
 const typeClass=t=>/DELETED|STOPPED|TAMPER|UNCLEAN|DROPPED|RESYNC|FAILED|LOST/.test(t)?"b-bad":/REMOTE|CONFIG/.test(t)?"b-warn":/STARTED|CREATED/.test(t)?"b-ok":"";
-const table=(cols,rows,onRow)=>rows.length?h("table",{},h("thead",{},h("tr",{},cols.map(c=>h("th",{},c[0])))),h("tbody",{},rows.map(r=>h("tr",onRow?{class:"click",on:{click:()=>onRow(r)}}:{},cols.map(c=>h("td",{class:c[2]||""},c[1](r))))))):h("div",{class:"note"},"Sin registros.");
+const table=(cols,rows,onRow)=>rows.length?h("table",{},h("thead",{},h("tr",{},cols.map(c=>h("th",{},c[0])))),h("tbody",{},rows.map(r=>h("tr",onRow?{class:"click",tabindex:"0",on:{click:()=>onRow(r),keydown:e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();onRow(r)}}}}:{},cols.map(c=>h("td",{class:c[2]||""},c[1](r))))))):h("div",{class:"note"},"Sin registros.");
+// Botón que se desactiva mientras trabaja: evita dobles envíos y muestra que algo pasa.
+const busyBtn=(attrs,label,fn)=>{const b=h("button",{type:"button",...attrs},label);b.addEventListener("click",async e=>{if(b.disabled)return;b.disabled=true;b.setAttribute("aria-busy","true");try{await fn(e)}catch(err){if(err.message!=="auth")say("No se pudo completar: "+err.message)}finally{b.disabled=false;b.removeAttribute("aria-busy")}});return b};
 const panel=(title,...body)=>h("div",{class:"panel"},title&&h("h3",{},title),...body);
 
-const VIEWS=[["resumen","Resumen"],["logs","Logs"],["endpoints","Endpoints y agentes"],["timeline","Timeline"],["procesos","Procesos"],["comandos","Comandos"],["archivos","Archivos"],["evidencias","Evidencias"],["sesiones","Sesiones remotas"],["integridad","Integridad"],["alertas","Alertas"],["exportar","Exportar y accesos"]];
+const TZ=new Date().getTimezoneOffset();  // el servidor muestra las horas en la zona de este navegador
+const VIEWS=[["resumen","Resumen"],["buscar","Buscar archivo"],["logs","Logs"],["endpoints","Endpoints y agentes"],["timeline","Timeline"],["procesos","Procesos"],["comandos","Comandos"],["archivos","Archivos"],["evidencias","Evidencias"],["sesiones","Sesiones remotas"],["integridad","Integridad"],["alertas","Alertas"],["exportar","Exportar y accesos"]];
 let endpointsCache=[];
-function showLogin(msg){$drawer.style.display="none";const pw=h("input",{type:"password",placeholder:"Contraseña de custodio",autofocus:true});const err=h("div",{class:"err"},msg||"");
-  $app.replaceChildren(h("form",{id:"login",on:{submit:async e=>{e.preventDefault();const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw.value})});if(r.ok)route();else err.textContent=r.status===429?"Demasiados intentos. Espere unos minutos.":"Contraseña incorrecta."}}},h("h2",{},"Watcher"),h("p",{class:"sub"},"Repositorio de auditoría de endpoints"),pw,h("button",{class:"primary"},"Entrar"),err))}
-function shell(view,alerts){const main=h("main",{});
-  $app.replaceChildren(h("nav",{},h("h1",{},"Watcher",h("small",{},"Auditoría de endpoints")),VIEWS.map(([id,name])=>h("a",{class:id===view?"on":"",href:"#"+id},name,id==="alertas"&&alerts?h("span",{class:"count"},alerts):null)),h("a",{on:{click:async()=>{await post("/api/logout");showLogin()}}},"Salir")),main);return main}
-async function route(){const[view,qs]=(location.hash.slice(1)||"resumen").split("?");const params=Object.fromEntries(new URLSearchParams(qs||""));
-  try{const ov=await api("/api/overview");endpointsCache=await api("/api/endpoints");const main=shell(view,ov.open_alerts);await(RENDER[view]||RENDER.resumen)(main,params,ov)}catch(e){if(e.message!=="auth")$app.append(h("p",{class:"err"},"Error: "+e.message))}}
-window.addEventListener("hashchange",()=>{$drawer.style.display="none";route()});
+function showLogin(msg){closeDrawer();const pw=h("input",{type:"password",id:"login-pw",autocomplete:"current-password",autofocus:true,"aria-describedby":"login-err"});const err=h("div",{class:"err",id:"login-err",role:"alert"},msg||"");
+  $app.replaceChildren(h("main",{id:"contenido",tabindex:"-1",style:"display:flex"},h("form",{id:"login",on:{submit:async e=>{e.preventDefault();const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw.value})});if(r.ok)route();else{err.textContent=r.status===429?"Demasiados intentos. Espere unos minutos.":"Contraseña incorrecta.";pw.setAttribute("aria-invalid","true");pw.focus()}}}},h("h1",{style:"font-size:20px;margin:0"},"Watcher"),h("p",{class:"sub"},"Repositorio de auditoría de endpoints"),h("label",{for:"login-pw",style:"font-size:13px;color:var(--ink)"},"Contraseña de custodio"),pw,h("button",{class:"primary"},"Entrar"),err)))}
+function shell(view,alerts){const main=h("main",{id:"contenido",tabindex:"-1"});
+  $app.replaceChildren(h("nav",{"aria-label":"Secciones"},h("h1",{},"Watcher",h("small",{},"Auditoría de endpoints")),VIEWS.map(([id,name])=>h("a",{class:id===view?"on":"",href:"#"+id,"aria-current":id===view?"page":null},name,id==="alertas"&&alerts?h("span",{class:"count","aria-label":alerts+" sin atender"},alerts):null)),h("button",{type:"button",class:"link",on:{click:async()=>{await post("/api/logout");showLogin()}}},"Salir")),main);return main}
+// Avisos breves que los lectores de pantalla anuncian sin mover el foco.
+let avisoTimer;function say(text){const a=document.getElementById("aviso");a.textContent="";setTimeout(()=>{a.textContent=text},50);clearTimeout(avisoTimer);avisoTimer=setTimeout(()=>{a.textContent=""},8000)}
+// Panel lateral: es un diálogo modal. Esc lo cierra y el foco vuelve a donde estaba.
+let drawerReturn=null;
+function openDrawer(...kids){drawerReturn=document.activeElement;$drawer.replaceChildren(h("button",{type:"button",class:"small",on:{click:closeDrawer}},"Cerrar ✕"),...kids.flat().filter(k=>k!=null&&k!==false));$drawer.style.display="block";
+  const t=$drawer.querySelector("h2");if(t)t.id="drawer-title";$drawer.focus()}
+function closeDrawer(){if($drawer.style.display!=="block")return;$drawer.style.display="none";$drawer.replaceChildren();if(drawerReturn&&drawerReturn.isConnected)drawerReturn.focus();drawerReturn=null}
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&$drawer.style.display==="block"&&!document.querySelector("dialog[open]"))closeDrawer()});
+// Mantiene el foco dentro del panel mientras está abierto.
+$drawer.addEventListener("keydown",e=>{if(e.key!=="Tab")return;const f=[...$drawer.querySelectorAll("a[href],button:not([disabled]),input:not([disabled]),textarea,select")].filter(x=>x.offsetParent);if(!f.length)return;
+  if(e.shiftKey&&document.activeElement===f[0]){e.preventDefault();f.at(-1).focus()}else if(!e.shiftKey&&document.activeElement===f.at(-1)){e.preventDefault();f[0].focus()}});
+// Confirmación accesible (<dialog> nativo) en lugar de confirm(): explica la consecuencia y el botón dice la acción.
+function ask(title,text,okLabel,danger){return new Promise(res=>{const d=h("dialog",{"aria-labelledby":"dlg-t","aria-describedby":"dlg-d"},h("h2",{id:"dlg-t"},title),h("p",{id:"dlg-d"},text),
+  h("div",{class:"actions"},h("button",{type:"button",on:{click:()=>d.close("no")}},"Cancelar"),h("button",{type:"button",class:danger?"danger":"primary",on:{click:()=>d.close("si")}},okLabel)));
+  d.addEventListener("close",()=>{d.remove();res(d.returnValue==="si")});document.body.append(d);d.showModal();d.querySelector(".actions button").focus()})}
+let routeSeq=0,lastLoad=0;
+async function route(opts={}){const seq=++routeSeq;const[view,qs]=(location.hash.slice(1)||"resumen").split("?");const params=Object.fromEntries(new URLSearchParams(qs||""));
+  const name=(VIEWS.find(v=>v[0]===view)||VIEWS[0])[1];document.title=name+" · Watcher";
+  const cur=document.querySelector("main#contenido");
+  if(cur&&!opts.quiet)cur.replaceChildren(h("p",{class:"loading",role:"status"},"Cargando "+name.toLowerCase()+"…"));
+  try{const[ov,eps]=await Promise.all([api("/api/overview"),api("/api/endpoints")]);if(seq!==routeSeq)return;endpointsCache=eps;
+    const y=window.scrollY,main=shell(view,ov.open_alerts);
+    if(AUTO.includes(view))main.append(h("div",{class:"refresh"},h("span",{},"Actualizado "+new Date().toLocaleTimeString()),h("button",{type:"button",class:"small",title:"Se actualiza solo cada 30 s",on:{click:()=>route()}},"↻ Actualizar")));
+    await(RENDER[view]||RENDER.resumen)(main,params,ov);lastLoad=Date.now();
+    if(opts.quiet)window.scrollTo(0,y);else if(opts.focus)main.focus({preventScroll:true})}
+  catch(e){if(e.message==="auth"||seq!==routeSeq)return;const m=document.querySelector("main#contenido")||$app;
+    m.append(h("div",{class:"errbox",role:"alert"},h("b",{},"No se pudo cargar: "),e.message,h("div",{class:"actions",style:"margin-top:8px"},h("button",{type:"button",class:"primary",on:{click:()=>route()}},"Reintentar"))))}}
+window.addEventListener("hashchange",()=>{closeDrawer();route({focus:true})});
+// Vistas de estado se refrescan solas si nadie está usando la pantalla (sin panel, diálogo ni foco en un campo).
+const AUTO=["resumen","endpoints","alertas"];
+setInterval(()=>{const view=(location.hash.slice(1)||"resumen").split("?")[0];if(!AUTO.includes(view)||document.hidden||$drawer.style.display==="block"||document.querySelector("dialog[open]")||!document.querySelector("nav"))return;
+  const a=document.activeElement;if(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))return;if(Date.now()-lastLoad<30000)return;route({quiet:true})},5000);
+const STATE_ES={ACTIVE:"Conectado",DISABLED:"Conectado (apagada)",STARTING:"Iniciando",DEGRADED:"Con avisos",DISCONNECTED:"Sin conexión",STOPPED:"Detenido",TAMPER_DETECTED:"Manipulación detectada"};
+// Configuración remota del agente: lo que el dashboard guarda tiene prioridad sobre el config.toml del equipo.
+const CFG_FIELDS=[["watch_paths","files","watch_paths","lines"],["removable_drives","files","removable_drives","bool"],["exclude_extra","files","exclude_extra","lines"],
+  ["capture","capture","enabled","bool"],["extensions","capture","extensions","list"],["max_mb","capture","max_mb","num"],["baseline","capture","baseline_capture","bool"],
+  ["processes","processes","enabled","bool"],["sessions","sessions","enabled","bool"],["network","windows_eventlog","network_events","bool"]];
+async function configure(e){
+  let c;try{c=await api("/api/endpoints/"+encodeURIComponent(e.id)+"/config")}catch(err){if(err.message!=="auth")say("No se pudo leer la configuración: "+err.message);return}
+  const base=(c.desired&&Object.keys(c.desired.settings).length?c.desired.settings:c.reported)||{};
+  const val=(s,k)=>(base[s]||{})[k];
+  const id=k=>"cfg-"+k;
+  const help=(k,t)=>h("span",{class:"help",id:id(k)+"-help"},t);
+  const area=(k,label,t,rows,ph)=>h("div",{class:"row"},h("label",{for:id(k)},label,help(k,t)),h("textarea",{id:id(k),rows,spellcheck:"false",placeholder:ph,"aria-describedby":id(k)+"-help"}));
+  const check=(k,label,t)=>h("label",{class:"check",for:id(k)},h("input",{type:"checkbox",id:id(k),"aria-describedby":id(k)+"-help"}),h("span",{},label,help(k,t)));
+  const errbox=h("div",{class:"errbox",role:"alert",tabindex:"-1"});
+  const all=h("input",{type:"checkbox",id:"cfg-all"});
+  const pending=c.pending,offline=c.endpoint.state==="DISCONNECTED"||c.endpoint.state==="STOPPED";
+  const status=h("div",{class:"status",role:"status"},
+    !c.desired?["Usa la configuración local del equipo (config.toml). Lo que guarde aquí la reemplaza."]:
+    pending?[badge("Pendiente","b-warn")," Guardada el "+fmtText(c.desired.ts)+" por "+c.desired.who+". "+(offline?"El equipo está sin conexión: la aplicará cuando vuelva a conectarse.":"El equipo la aplicará en su próximo latido (unos 15 s).")]:
+    [badge("Aplicada","b-ok")," El equipo usa la configuración guardada el "+fmtText(c.desired.ts)+" por "+c.desired.who+"."]);
+  const form=h("form",{class:"cfg",novalidate:true,on:{submit:async ev=>{ev.preventDefault();await save(false)}}},
+    errbox,
+    h("fieldset",{},h("legend",{},"1. Qué carpetas vigilar"),
+      area("watch_paths","Carpetas vigiladas","Una por línea. Use * para «cualquier usuario». Ejemplos: C:\\Intelect · C:\\Users\\*\\Desktop · C:\\Users\\*\\Documents",6,"C:\\Users\\*\\Desktop"),
+      check("removable_drives","Vigilar memorias USB y discos extraíbles","Se empiezan a vigilar al conectarlos y queda registrado cuándo se conectan y se retiran."),
+      area("exclude_extra","Ignorar además (opcional)","Carpetas o archivos que no interesan, uno por línea. Ejemplo: */Temp/* · *.tmp",3,"*/Temp/*")),
+    h("fieldset",{},h("legend",{},"2. Copias de los archivos"),
+      check("capture","Guardar una copia de cada archivo creado o modificado","La copia sirve de evidencia y se puede descargar desde «Buscar archivo». Las claves y credenciales nunca se copian."),
+      h("div",{class:"row"},h("label",{for:id("extensions")},"Tipos de archivo a copiar",help("extensions","Separados por coma. Ejemplo: .xcal, .trm, .pdf, .xlsx")),h("input",{type:"text",id:id("extensions"),spellcheck:"false","aria-describedby":id("extensions")+"-help"})),
+      h("div",{class:"row"},h("label",{for:id("max_mb")},"Tamaño máximo de cada copia (MB)",help("max_mb","De 1 a "+c.max_mb+". Los archivos más grandes se registran, pero sin copia.")),h("input",{type:"number",id:id("max_mb"),min:1,max:c.max_mb,step:1,inputmode:"numeric","aria-describedby":id("max_mb")+"-help"})),
+      check("baseline","Copiar también los archivos que ya existían","Al empezar a vigilar una carpeta se copia lo que ya tenía. Puede tardar y ocupar espacio.")),
+    h("fieldset",{},h("legend",{},"3. Qué más registrar"),
+      check("processes","Programas que se abren y se cierran","Muestra con qué programa se tocó cada archivo."),
+      check("sessions","Sesiones remotas (TeamViewer, AnyDesk, escritorio remoto)","Permite saber qué pasó durante cada conexión remota."),
+      check("network","Conexiones de red del equipo","Solo Windows. Registra muchos eventos: actívelo solo si lo necesita.")),
+    h("label",{class:"check",for:"cfg-all"},all,h("span",{},"Aplicar a todos los equipos ("+endpointsCache.length+")",h("span",{class:"help"},"Reemplaza la configuración de cada equipo registrado."))),
+    h("div",{class:"sticky"},h("button",{class:"primary"},"Guardar"),h("button",{type:"button",on:{click:closeDrawer}},"Cancelar"),
+      c.desired&&Object.keys(c.desired.settings).length?h("button",{type:"button",on:{click:()=>save(true)}},"Volver a la configuración del equipo"):null));
+  const watching=(c.watching||[]);
+  openDrawer(h("h2",{},"Configurar "+c.endpoint.hostname),
+    h("p",{class:"sub"},"Los cambios se aplican sin reiniciar y quedan registrados en el historial del equipo."),status,
+    c.reported?null:h("p",{class:"status",role:"note"},"Este agente todavía no informa su configuración (versión anterior). Actualícelo para que aplique estos cambios."),
+    h("details",{},h("summary",{},"Lo que vigila ahora ("+watching.length+" carpetas)"),watching.length?h("ul",{class:"mono"},watching.map(w=>h("li",{},w))):h("p",{class:"note"},"El equipo aún no lo ha informado.")),
+    form);
+  for(const[k,s,key,t]of CFG_FIELDS){const el=document.getElementById(id(k)),v=val(s,key);
+    if(t==="bool")el.checked=!!v;else if(t==="lines")el.value=(v||[]).map(x=>/^[A-Za-z]:\//.test(x)?x.replace(/\//g,"\\"):x).join("\n");else if(t==="list")el.value=(v||[]).join(", ");else el.value=v??""}
+  async function save(reset){
+    errbox.replaceChildren();form.querySelectorAll("[aria-invalid]").forEach(x=>x.removeAttribute("aria-invalid"));
+    const settings={};
+    if(!reset)for(const[k,s,key,t]of CFG_FIELDS){const el=document.getElementById(id(k));
+      (settings[s]??={})[key]=t==="bool"?el.checked:t==="num"?(el.value===""?null:Number(el.value)):t==="lines"?el.value.split("\n").map(x=>x.trim()).filter(Boolean):el.value.split(/[,\n;]/).map(x=>x.trim()).filter(Boolean)}
+    const toAll=all.checked;
+    if(reset&&!await ask("¿Volver a la configuración del equipo?","El equipo dejará de usar lo configurado aquí y volverá a su archivo config.toml.","Volver",false))return;
+    if(toAll&&!await ask("¿Aplicar a todos los equipos?","Se reemplazará la configuración de los "+endpointsCache.length+" equipos registrados.","Aplicar a todos",false))return;
+    const r=await fetch("/api/endpoints/"+encodeURIComponent(e.id)+"/config",{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({settings:reset?{}:settings,all:toAll})});
+    if(r.status===401){showLogin();return}
+    const body=await r.json().catch(()=>({}));
+    if(!r.ok){const errs=body.errors||[body.detail||("Error "+r.status)];
+      errbox.replaceChildren(h("b",{},errs.length===1?"Hay 1 problema que corregir:":"Hay "+errs.length+" problemas que corregir:"),h("ul",{},errs.map(x=>h("li",{},x))));
+      for(const x of errs)for(const[k,s,key]of CFG_FIELDS){const label=(c.labels||{})[s+"."+key];if(label&&x.startsWith(label+":"))document.getElementById(id(k)).setAttribute("aria-invalid","true")}
+      errbox.focus();return}
+    closeDrawer();say(reset?"Listo: "+c.endpoint.hostname+" volverá a su configuración local en su próximo latido.":"Guardado"+(toAll?" para "+body.endpoints+" equipos":"")+". Cada equipo lo aplica en su próximo latido, sin reiniciar.");route()}
+}
 const hostOf=id=>(endpointsCache.find(e=>e.id===id)||{}).hostname||id||"—";
 
 function eventRow(r){const b=r.body,a=b.actor||{},res=b.resource||{};let what=res.path||a.cmdline||"";if(b.event_type.startsWith("REMOTE_"))what=[b.data.provider,b.data.remote_host,b.data.user].filter(Boolean).join(" · ");else if(!what&&b.data)what=Object.entries(b.data).filter(([,v])=>typeof v!=="object").slice(0,4).map(([k,v])=>k+"="+v).join("  ");return what}
-const EVENT_COLS=[["Hora (UTC)",r=>fmt(r.ts),"nw"],["Endpoint",r=>hostOf(r.endpoint_id)],["Evento",r=>badge(r.event_type,typeClass(r.event_type))],["Usuario",r=>r.user||"—"],["Proceso",r=>r.process||"—"],["Detalle",eventRow,"mono"],["Sesión",r=>r.body.session?badge(r.body.session.provider,"b-warn"):""],["Evid.",r=>r.evidence_sha256?badge("copia","b-ok"):""]];
-function showEvent(r){const b=r.body,rows=[["Evento",b.event_type],["Hora del evento",fmt(b.timestamp)],["Recibido en repositorio",fmt(r.received_at)],["Endpoint",hostOf(r.endpoint_id)+" ("+r.endpoint_id+")"],["Secuencia",r.seq],["Hash del evento",b.integrity.event_hash],["Hash anterior",b.integrity.previous_hash]];
+const EVENT_COLS=[["Hora",r=>fmt(r.ts),"nw"],["Endpoint",r=>hostOf(r.endpoint_id)],["Evento",evBadge],["Usuario",r=>r.user||"—"],["Proceso",r=>r.process||"—"],["Detalle",eventRow,"mono"],["Sesión",r=>r.body.session?badge(r.body.session.provider,"b-warn"):""],["Evid.",r=>r.evidence_sha256?badge("copia","b-ok"):""]];
+function showEvent(r){const b=r.body,rows=[["Evento",evName(b.event_type)+" ("+b.event_type+")"],["Hora del evento",fmtText(b.timestamp)+"  ·  "+b.timestamp+" UTC"],["Recibido en repositorio",fmtText(r.received_at)],["Endpoint",hostOf(r.endpoint_id)+" ("+r.endpoint_id+")"],["Secuencia",r.seq],["Hash del evento",b.integrity.event_hash],["Hash anterior",b.integrity.previous_hash]];
   if(b.session)rows.push(["Sesión remota activa",b.session.provider+" · "+b.session.session_id+" (correlación temporal, no causal)"]);
-  $drawer.replaceChildren(h("button",{class:"small",on:{click:()=>$drawer.style.display="none"}},"Cerrar ✕"),h("h2",{},b.event_type),h("dl",{},rows.map(([k,v])=>[h("dt",{},k),h("dd",{class:"mono"},v)])),
+  openDrawer(h("h2",{},evName(b.event_type)),h("dl",{},rows.map(([k,v])=>[h("dt",{},k),h("dd",{class:"mono"},v)])),
     r.evidence_sha256?h("p",{},h("a",{href:"/api/evidence/"+r.evidence_sha256+"/download"},"Descargar evidencia "+short(r.evidence_sha256))," (la descarga queda registrada)"):(b.evidence?h("p",{class:"note"},"Sin copia de evidencia: "+(b.evidence.reason||"—")):null),
-    h("h3",{},"Registro completo"),h("pre",{},JSON.stringify(b,null,2)));$drawer.style.display="block"}
+    h("h3",{},"Registro completo"),h("pre",{},JSON.stringify(b,null,2)))}
 
 async function eventsView(main,params,title,sub,category){const f={...params};if(category)f.category=category;const types=category?[]:await api("/api/event-types");let offset=0;const body=h("div",{});
-  const field=(name,label,el)=>{el.name=name;el.value=f[name]||"";return h("label",{},label,el)};
-  const form=h("form",{class:"filters",on:{submit:e=>{e.preventDefault();const q=new URLSearchParams([...new FormData(form)].filter(([,v])=>v));location.hash=location.hash.slice(1).split("?")[0]+"?"+q}}},
+  const field=(name,label,el)=>{el.name=name;el.value=el.type==="datetime-local"?utcToLocalInput(f[name]):(f[name]||"");return h("label",{},label,el)};
+  const base=location.hash.slice(1).split("?")[0];
+  const form=h("form",{class:"filters",on:{submit:e=>{e.preventDefault();const q=new URLSearchParams([...new FormData(form)].map(([k,v])=>[k,form.elements[k].type==="datetime-local"?localInputToUtc(v):v]).filter(([,v])=>v));location.hash=base+"?"+q}}},
     field("endpoint","Endpoint",h("select",{},h("option",{value:""},"Todos"),endpointsCache.map(e=>h("option",{value:e.id},e.hostname)))),
-    !category&&field("type","Tipo",h("select",{},h("option",{value:""},"Todos"),types.map(t=>h("option",{value:t},t)))),
-    field("q","Texto",h("input",{placeholder:"ruta, comando, hash…"})),field("from","Desde (UTC ISO)",h("input",{placeholder:"2026-11-09T08:00"})),field("to","Hasta",h("input",{placeholder:"2026-11-09T09:00"})),
-    f.session&&field("session","Sesión",h("input",{})),h("button",{class:"primary"},"Filtrar"));
-  const more=h("button",{on:{click:()=>load()}},"Cargar más");
+    !category&&field("type","Tipo",h("select",{},h("option",{value:""},"Todos"),types.map(t=>h("option",{value:t},evName(t))))),
+    field("q","Texto",h("input",{type:"search",placeholder:"ruta, comando, hash…"})),field("from","Desde",h("input",{type:"datetime-local"})),field("to","Hasta",h("input",{type:"datetime-local"})),
+    f.session&&field("session","Sesión",h("input",{})),h("button",{class:"primary"},"Filtrar"),
+    Object.keys(params).length?h("button",{type:"button",on:{click:()=>{location.hash=base}}},"Quitar filtros"):null);
+  const more=busyBtn({},"Cargar más",()=>load());
   async function load(){const rows=await api("/api/events?"+new URLSearchParams({...f,limit:200,offset}));offset+=rows.length;const t=table(EVENT_COLS,rows,showEvent),tb=body.querySelector("tbody");if(tb&&rows.length)tb.append(...t.querySelector("tbody").children);else if(!tb)body.replaceChildren(t);more.style.display=rows.length<200?"none":""}
   main.append(h("h2",{},title),h("p",{class:"sub"},sub),form,panel(null,body),more);await load()}
 
@@ -158,24 +313,24 @@ async function logStreams(main,p){const g=(await api("/api/logs/groups")).find(x
 async function logEvents(main,p){const g=(await api("/api/logs/groups")).find(x=>x.group===p.group)||{name:p.group};
   const order=p.order||(p.prefix?"asc":"desc");let offset=0;
   const tbody=h("tbody",{}),empty=h("div",{class:"note"},"Sin eventos con este filtro."),more=h("button",{on:{click:()=>load()}},"Cargar más");
-  const tbl=h("table",{class:"logs"},h("thead",{},h("tr",{},h("th",{}),h("th",{},"Marca de tiempo (UTC)"),h("th",{},"Mensaje"))),tbody);
+  const tbl=h("table",{class:"logs"},h("thead",{},h("tr",{},h("th",{}),h("th",{},"Marca de tiempo"),h("th",{},"Mensaje"))),tbody);
   const detail=r=>h("tr",{class:"detail"},h("td",{colspan:3},
     h("div",{class:"toolbar"},h("button",{class:"small",on:{click:e=>{e.stopPropagation();showEvent(r)}}},"Ver en panel"),
       r.evidence_sha256&&h("a",{href:"/api/evidence/"+r.evidence_sha256+"/download"},"Descargar evidencia"),
       h("span",{class:"note",style:"padding:0"},hostOf(r.endpoint_id)+" · seq "+r.seq+" · hash "+short(r.event_hash))),
     h("pre",{},JSON.stringify(r.body,null,2))));
-  function toggle(tr,open){if(tr.classList.contains("open")===open)return;tr.classList.toggle("open",open);tr.firstChild.textContent=open?"▾":"▸";
+  function toggle(tr,open){if(tr.classList.contains("open")===open)return;tr.classList.toggle("open",open);tr.setAttribute("aria-expanded",String(open));tr.firstChild.textContent=open?"▾":"▸";
     if(open)tr.after(detail(tr._r));else if(tr.nextElementSibling&&tr.nextElementSibling.classList.contains("detail"))tr.nextElementSibling.remove()}
   async function load(){const q={limit:200,offset,order};if(p.group!=="all")q.category=p.group;if(p.endpoint)q.endpoint=p.endpoint;
     if(p.prefix)q.prefix=p.prefix;else if(p.range)q.from=agoIso(+p.range);if(p.q)q.q=p.q;
     const rows=await api("/api/events?"+new URLSearchParams(q));offset+=rows.length;
-    for(const r of rows){const tr=h("tr",{class:"ev click"},h("td",{class:"caret"},"▸"),h("td",{class:"ts"},r.ts),h("td",{class:"msg"},logMessage(r)));
-      tr._r=r;tr.addEventListener("click",()=>toggle(tr,!tr.classList.contains("open")));tbody.append(tr)}
+    for(const r of rows){const tr=h("tr",{class:"ev click",tabindex:"0","aria-expanded":"false"},h("td",{class:"caret"},"▸"),h("td",{class:"ts",title:r.ts+" UTC"},fmtText(r.ts)),h("td",{class:"msg"},logMessage(r)));
+      tr._r=r;tr.addEventListener("click",()=>toggle(tr,!tr.classList.contains("open")));tr.addEventListener("keydown",e=>{if(e.target===tr&&(e.key==="Enter"||e.key===" ")){e.preventDefault();toggle(tr,!tr.classList.contains("open"))}});tbody.append(tr)}
     empty.style.display=offset?"none":"";more.style.display=rows.length<200?"none":""}
   const q=h("input",{type:"search",placeholder:"Filtrar eventos: ruta, comando, usuario, hash…",value:p.q||""});
   const title=p.stream||(p.endpoint?hostOf(p.endpoint)+" · todos los streams":"Todos los streams");
   main.append(crumbs(["Logs","#logs"],[g.name,logsHash({group:p.group})],title),h("h2",{class:"title-mono"},title),
-    h("p",{class:"sub"},"Click en una fila para ver el evento completo."),
+    h("p",{class:"sub"},"Haga clic (o Enter) en una fila para ver el evento completo."),
     h("form",{class:"toolbar",on:{submit:e=>{e.preventDefault();location.hash=logsHash({...p,q:q.value})}}},q,h("button",{class:"primary"},"Filtrar"),
       !p.prefix&&rangeBar(p),
       seg([["asc","Antiguos primero"],["desc","Recientes primero"]],order,k=>{location.hash=logsHash({...p,order:k})}),
@@ -183,17 +338,51 @@ async function logEvents(main,p){const g=(await api("/api/logs/groups")).find(x=
     panel(null,tbl,empty),more);
   await load()}
 
+async function buscar(main,p){const q=h("input",{type:"search",placeholder:"Nombre o parte del nombre: xcal, Zoomlion, .trm, C:\\Intelect…",value:p.q||"",autofocus:true});
+  const ep=h("select",{},h("option",{value:""},"Todos los equipos"),endpointsCache.map(e=>h("option",{value:e.id,selected:e.id===p.endpoint},e.hostname)));
+  const go=e=>{e.preventDefault();location.hash="buscar?"+new URLSearchParams(Object.entries({q:q.value.trim(),endpoint:ep.value}).filter(([,v])=>v))};
+  main.append(h("h2",{},"Buscar archivo"),h("p",{class:"sub"},"Escriba el nombre, la extensión o parte de la ruta. Verá cada archivo con todo lo que le pasó: quién, con qué programa, si había una sesión remota abierta y la copia guardada."),
+    h("form",{class:"search-big",on:{submit:go}},q,ep,h("button",{class:"primary"},"Buscar")));
+  if(!p.q)return main.append(h("p",{class:"note"},"Watcher solo ve las carpetas que vigila. Si un archivo se abrió desde otra carpeta (Archivo → Abrir) no aparece aquí."));
+  const qs=new URLSearchParams({q:p.q,tz:TZ});if(p.endpoint)qs.set("endpoint",p.endpoint);
+  const r=await api("/api/files/search?"+qs);
+  main.append(h("div",{class:"toolbar"},h("span",{},h("b",{},r.files.length)," archivos · ",r.events," eventos · horas en "+r.zona_horaria),
+    r.files.length?h("a",{href:"/api/report?"+qs},h("button",{class:"primary",type:"button"},"Descargar informe (ZIP con copias)")):null,
+    r.files.length?h("a",{href:"/api/report?"+qs+"&format=csv"},h("button",{type:"button"},"Descargar CSV para Excel")):null),
+);
+  if(r.truncated)main.append(h("p",{class:"err"},"Hay demasiados resultados; se muestran los primeros. Precise la búsqueda."));
+  if(!r.files.length)return main.append(h("p",{class:"note"},"Nada coincide con «"+p.q+"» en el historial. Puede que el archivo nunca haya pasado por una carpeta vigilada."));
+  for(const f of r.files){const dl=[["Equipo",f.equipo],["Primera vez",f.primero],["Última vez",f.ultimo],["Quién",f.usuarios.join(", ")||"no registrado"],["Programas",f.programas.join(", ")||"—"]];
+    if(f.sesiones.length)dl.push(["Sesión remota",h("span",{class:"b-warn"},f.sesiones.join(" / "))]);
+    dl.push(["Rutas",h("span",{class:"mono"},f.rutas.join("  →  "))]);
+    dl.push(["Copias guardadas",f.copias.length?f.copias.map(s=>[h("a",{href:"/api/evidence/"+s+"/download"},"Descargar "+s.slice(0,10)+"…")," "]):"ninguna (extensión no copiada o archivo grande)"]);
+    main.append(h("section",{class:"file"},h("header",{},h("b",{},f.nombre),badge(f.estado,f.estado==="borrado"?"b-bad":"b-mute"),f.sesiones.length?badge("durante sesión remota","b-warn"):null),
+      h("div",{class:"meta"},h("dl",{},dl.map(([k,v])=>[h("dt",{},k),h("dd",{},v)]))),
+      table([["Hora",e=>e.hora,"nw"],["Qué pasó",e=>e.descripcion],["Sesión remota en curso",e=>e.sesion,"ses"],["Copia",e=>e.evidencia?h("a",{href:"/api/evidence/"+e.evidencia+"/download"},"descargar"):""]],f.eventos)))}}
+
 const RENDER={
+buscar:buscar,
 async logs(main,p){if(!p.group)return logGroups(main);return p.view==="events"?logEvents(main,p):logStreams(main,p)},
 async resumen(main,_,ov){const alerts=(await api("/api/alerts")).filter(a=>!a.acknowledged_at&&a.severity!=="info").slice(0,8);const recent=await api("/api/events?limit=15");
   main.append(h("h2",{},"Resumen"),h("p",{class:"sub"},"Estado general del repositorio de auditoría."),
-    h("div",{class:"cards"},[["Endpoints",ov.endpoints],["Activos",ov.states.ACTIVE||0],["Eventos (24 h)",ov.events_24h],["Eventos totales",ov.events_total],["Evidencias",ov.evidence_objects+" · "+bytes(ov.evidence_bytes)],["Sesiones remotas abiertas",ov.active_sessions],["Alertas sin atender",ov.open_alerts]].map(([l,v])=>h("div",{class:"card"},h("b",{},v),h("span",{},l)))),
+    h("div",{class:"cards"},[["Endpoints",ov.endpoints,"endpoints"],["Activos",ov.states.ACTIVE||0,"endpoints"],["Eventos (24 h)",ov.events_24h,"timeline?from="+agoIso(86400)],["Eventos totales",ov.events_total,"timeline"],["Evidencias",ov.evidence_objects+" · "+bytes(ov.evidence_bytes),"evidencias"],["Sesiones remotas abiertas",ov.active_sessions,"sesiones"],["Alertas sin atender",ov.open_alerts,"alertas"]].map(([l,v,to])=>h("a",{class:"card",href:"#"+to},h("b",{},v),h("span",{},l)))),
     panel("Alertas sin atender",table([["Hora",a=>fmt(a.ts),"nw"],["Severidad",a=>badge(a.severity,SEV[a.severity])],["Endpoint",a=>a.hostname||"—"],["Alerta",a=>a.message]],alerts)),
-    panel("Actividad por tipo (24 h)",table([["Tipo",r=>badge(r.event_type,typeClass(r.event_type))],["Eventos",r=>r.n]],ov.by_type_24h)),
+    panel("Actividad por tipo (24 h)",table([["Tipo",evBadge],["Eventos",r=>r.n,"num"]],ov.by_type_24h,r=>{location.hash="timeline?"+new URLSearchParams({type:r.event_type,from:agoIso(86400)})})),
     panel("Últimos eventos",table(EVENT_COLS,recent,showEvent)))},
-async endpoints(main){const toggle=(e,on)=>h("button",{class:"small",on:{click:async()=>{if(confirm((on?"Activar":"Desactivar")+" la auditoría en "+e.hostname+"? Quedará registrado.")){await post("/api/endpoints/"+e.id+"/audit",{enabled:on});alert("Solicitado. El agente lo aplica en su siguiente latido.");route()}}}},on?"Activar":"Desactivar");
-  main.append(h("h2",{},"Endpoints y agentes"),h("p",{class:"sub"},"Equipos registrados y estado verificable de cada agente."),
-    panel(null,table([["Equipo",e=>e.hostname],["Plataforma",e=>e.platform],["Estado",e=>badge(e.state,STATE[e.state])],["Auditoría",e=>e.enabled?"activada":"desactivada"],["Fuentes",e=>(e.detail.sources||[]).join(", ")||"—"],["Degradado",e=>Object.entries(e.detail.degraded||{}).map(([k,v])=>k+": "+v).join("; ")||"—"],["Último latido",e=>fmt(e.last_seen),"nw"],["Eventos",e=>e.last_seq],["Cola local",e=>e.spool_depth??"—"],["Desfase reloj",e=>e.clock_skew==null?"—":e.clock_skew+" s"],["Agente",e=>e.agent_version],["",e=>toggle(e,!e.enabled)]],endpointsCache)),
+async endpoints(main){
+  const n=endpointsCache.length;
+  const onoff=e=>{const want=e.desired_enabled==null?e.enabled:!!e.desired_enabled;const pend=e.desired_enabled!=null&&!!e.desired_enabled!==!!e.enabled;
+    return h("span",{},h("span",{class:"onoff "+(e.enabled?"on":"off")},e.enabled?"● Encendida":"○ Apagada"),pend?h("span",{class:"help"}," → "+(want?"encendiendo":"apagando")+"…"):null)};
+  const cfgState=e=>!e.config_desired_rev?badge("Local del equipo","b-mute"):e.config_applied_rev>=e.config_desired_rev?badge("Aplicada","b-ok"):badge("Pendiente","b-warn");
+  const toggle=e=>{const on=!e.enabled;return busyBtn({class:"small"+(on?" primary":""),"aria-label":(on?"Encender":"Apagar")+" la vigilancia en "+e.hostname},on?"Encender":"Apagar",async()=>{
+    const ok=await ask(on?"¿Encender la vigilancia en "+e.hostname+"?":"¿Apagar la vigilancia en "+e.hostname+"?",
+      on?"El equipo volverá a registrar archivos, programas y sesiones remotas.":"Mientras esté apagada, lo que pase en el equipo NO quedará registrado. El agente sigue conectado y deja constancia de quién la apagó y cuándo.",
+      on?"Encender":"Apagar",!on);
+    if(!ok)return;await post("/api/endpoints/"+e.id+"/audit",{enabled:on});say((on?"Encendido":"Apagado")+" solicitado para "+e.hostname+". El equipo lo aplica en su próximo latido (unos 15 s).");route({quiet:true})})};
+  const conf=e=>h("button",{type:"button",class:"small","aria-label":"Configurar qué vigila "+e.hostname,on:{click:()=>configure(e)}},"Configurar");
+  main.append(h("h2",{},"Endpoints y agentes"),h("p",{class:"sub"},"Encienda o apague la vigilancia y elija qué carpetas, archivos y actividad registra cada equipo."),
+    n?"":h("div",{class:"status"},h("b",{},"Aún no hay equipos registrados. "),"Siga los pasos de abajo para enrolar el primero."),
+    panel(null,table([["Equipo",e=>h("b",{},e.hostname)],["Vigilancia",onoff],["Conexión",e=>badge(STATE_ES[e.state]||e.state,STATE[e.state])],["Configuración",cfgState],["Último latido",e=>ago(e.last_seen),"nw"],["Cola local",e=>e.spool_depth??"—"],["Fuentes",e=>(e.detail.sources||[]).join(", ")||"—"],["Avisos",e=>Object.entries(e.detail.degraded||{}).map(([k,v])=>k+": "+v).join("; ")||"—"],["Agente",e=>e.agent_version],["Acciones",e=>h("div",{class:"actions"},toggle(e),conf(e))]],endpointsCache)),
     h("p",{class:"note"},"Para registrar un equipo nuevo: en el servidor ejecute «watcher-server info» para obtener el token de enrolamiento y en el equipo «watcher-agent enroll»."))},
 timeline:(m,p)=>eventsView(m,p,"Timeline de actividad","Todos los eventos observados, del más reciente al más antiguo."+(p.session?" Filtrado por la ventana de la sesión "+p.session+".":"")),
 procesos:(m,p)=>eventsView(m,p,"Explorador de procesos","Procesos iniciados en los equipos auditados.","processes"),
@@ -202,24 +391,26 @@ archivos:(m,p)=>eventsView(m,p,"Explorador de archivos","Creación, modificació
 async evidencias(main){const rows=await api("/api/evidence");main.append(h("h2",{},"Evidencias digitales"),h("p",{class:"sub"},"Copias conservadas de documentos y scripts. Identificadas por su SHA-256; cada descarga queda registrada."),
   panel(null,table([["Guardada",r=>fmt(r.stored_at),"nw"],["Endpoint",r=>hostOf(r.endpoint_id)],["Archivo original",r=>r.path||"—","mono"],["Tamaño",r=>bytes(r.size),"nw"],["SHA-256",r=>r.sha256,"mono"],["Eventos",r=>r.events],["",r=>h("a",{href:"/api/evidence/"+r.sha256+"/download"},"Descargar")]],rows)))},
 async sesiones(main){const rows=await api("/api/sessions");main.append(h("h2",{},"Sesiones remotas"),h("p",{class:"sub"},"Seleccione una sesión para ver todo lo que el equipo registró mientras estuvo abierta. La relación es temporal: no prueba que la sesión causó cada evento."),
-  panel(null,table([["Inicio",r=>fmt(r.started),"nw"],["Fin",r=>r.ended?fmt(r.ended):badge("abierta","b-warn"),"nw"],["Endpoint",r=>r.hostname||r.endpoint_id],["Proveedor",r=>badge(r.provider,"b-warn")],["Origen",r=>r.remote||"—"],["Usuario",r=>r.user||"—"],["Detección",r=>r.detail.detection||"—"]],rows,r=>{location.hash="timeline?session="+encodeURIComponent(r.session_id)})))},
+  panel(null,table([["Inicio",r=>fmt(r.started),"nw"],["Fin",r=>r.ended?fmt(r.ended):badge("abierta","b-warn"),"nw"],["Endpoint",r=>r.hostname||r.endpoint_id],["Proveedor",r=>badge(r.provider,"b-warn")],["Origen",r=>r.remote||"—"],["Usuario",r=>r.user||"—"],["Detección",r=>r.detail.detection||"—"],["Informe",r=>h("a",{href:"/api/report?"+new URLSearchParams({session:r.session_id,tz:TZ}),on:{click:e=>e.stopPropagation()}},"Descargar ZIP")]],rows,r=>{location.hash="timeline?session="+encodeURIComponent(r.session_id)})))},
 async integridad(main){const out=h("div",{});const cps=await api("/api/checkpoints");
   const run=async()=>{out.replaceChildren(h("p",{class:"note"},"Verificando…"));const r=await post("/api/integrity/verify");out.replaceChildren(
-    h("p",{},badge(r.ok?"ÍNTEGRO":"INCONSISTENCIAS DETECTADAS",r.ok?"b-ok":"b-bad")," verificado "+fmt(r.verified_at)),
+    h("p",{},badge(r.ok?"ÍNTEGRO":"INCONSISTENCIAS DETECTADAS",r.ok?"b-ok":"b-bad")," verificado "+fmtText(r.verified_at)),
     table([["Endpoint",e=>e.hostname],["Eventos",e=>e.events],["Checkpoints",e=>e.checkpoints],["Cadena",e=>badge(e.ok?"correcta":e.error_count+" errores",e.ok?"b-ok":"b-bad")],["Errores",e=>e.errors.join(" | ")||"—"]],r.endpoints),
     h("p",{class:"note"},"Evidencias: "+r.evidence.objects+" objetos — "+(r.evidence.ok?"todos coinciden con su SHA-256":r.evidence.errors.join(" | "))))};
   main.append(h("h2",{},"Integridad de registros"),h("p",{class:"sub"},"Recalcula el hash de cada evento, comprueba el enlace con el anterior, la continuidad de secuencia, los checkpoints firmados y el SHA-256 de cada evidencia."),
-    h("p",{},h("button",{class:"primary",on:{click:run}},"Verificar ahora")," ",h("button",{on:{click:async()=>{await post("/api/integrity/checkpoint");route()}}},"Crear checkpoint")),panel("Resultado",out),
+    h("p",{},busyBtn({class:"primary"},"Verificar ahora",run)," ",busyBtn({},"Crear checkpoint",async()=>{await post("/api/integrity/checkpoint");say("Checkpoint creado.");route({quiet:true})})),panel("Resultado",out),
     panel("Checkpoints",table([["Fecha",c=>fmt(c.ts),"nw"],["Endpoint",c=>c.hostname||c.endpoint_id],["Hasta seq",c=>c.seq],["Hash sellado",c=>c.event_hash,"mono"],["Firma (HMAC)",c=>short(c.signature),"mono"]],cps)))},
 async alertas(main){const rows=await api("/api/alerts");main.append(h("h2",{},"Alertas"),h("p",{class:"sub"},"Interrupciones del agente, pérdida de comunicación, manipulación y fallos de integridad."),
-  panel(null,table([["Hora",a=>fmt(a.ts),"nw"],["Severidad",a=>badge(a.severity,SEV[a.severity])],["Tipo",a=>a.kind],["Endpoint",a=>a.hostname||"—"],["Mensaje",a=>a.message],["Estado",a=>a.acknowledged_at?"atendida "+fmt(a.acknowledged_at):h("button",{class:"small",on:{click:async()=>{await post("/api/alerts/"+a.id+"/ack");route()}}},"Marcar atendida")]],rows)))},
-async exportar(main){const log=await api("/api/access-log");const ep=h("select",{},h("option",{value:""},"Todos"),endpointsCache.map(e=>h("option",{value:e.id},e.hostname)));const from=h("input",{placeholder:"2026-11-09T08:00"}),to=h("input",{placeholder:"2026-11-09T09:00"});
-  const go=fmtName=>{const q=new URLSearchParams({format:fmtName});if(ep.value)q.set("endpoint",ep.value);if(from.value)q.set("from",from.value);if(to.value)q.set("to",to.value);location.href="/api/export?"+q};
+  panel(null,table([["Hora",a=>fmt(a.ts),"nw"],["Severidad",a=>badge(a.severity,SEV[a.severity])],["Tipo",a=>a.kind],["Endpoint",a=>a.hostname||"—"],["Mensaje",a=>a.message],["Estado",a=>a.acknowledged_at?"atendida "+fmtText(a.acknowledged_at):busyBtn({class:"small"},"Marcar atendida",async()=>{await post("/api/alerts/"+a.id+"/ack");say("Alerta marcada como atendida.");route({quiet:true})})]],rows)))},
+async exportar(main){const log=await api("/api/access-log");const ep=h("select",{},h("option",{value:""},"Todos"),endpointsCache.map(e=>h("option",{value:e.id},e.hostname)));const from=h("input",{type:"datetime-local"}),to=h("input",{type:"datetime-local"});
+  const go=(fmtName,path="/api/export")=>{const q=new URLSearchParams({format:fmtName,tz:TZ});if(ep.value)q.set("endpoint",ep.value);if(from.value)q.set("from",localInputToUtc(from.value));if(to.value)q.set("to",localInputToUtc(to.value));location.href=path+"?"+q};
   main.append(h("h2",{},"Exportar y accesos"),h("p",{class:"sub"},"Informe de eventos con sus hashes de integridad. Cada exportación y cada descarga de evidencia queda registrada."),
-    h("div",{class:"filters"},h("label",{},"Endpoint",ep),h("label",{},"Desde (UTC)",from),h("label",{},"Hasta (UTC)",to),h("button",{class:"primary",on:{click:()=>go("json")}},"Exportar JSON"),h("button",{on:{click:()=>go("csv")}},"Exportar CSV")),
+    h("div",{class:"filters"},h("label",{},"Endpoint",ep),h("label",{},"Desde",from),h("label",{},"Hasta",to),h("button",{class:"primary",on:{click:()=>go("zip","/api/report")}},"Informe ZIP (para personas)"),h("button",{on:{click:()=>go("csv")}},"CSV para Excel (español, hora local)"),h("button",{on:{click:()=>go("json")}},"JSON técnico (con hashes)")),
+    h("p",{class:"note"},"El informe ZIP trae informe.html (frases en español, hora local), eventos.csv, las copias de los archivos y un manifiesto con sus SHA-256. Para buscar un archivo concreto use «Buscar archivo»."),
     panel("Accesos a evidencias",table([["Hora",r=>fmt(r.ts),"nw"],["Quién",r=>r.who],["Acción",r=>r.action],["SHA-256",r=>r.sha256,"mono"],["IP",r=>r.ip]],log.evidence)),
     panel("Acciones de custodios",table([["Hora",r=>fmt(r.ts),"nw"],["Quién",r=>r.who],["Acción",r=>r.action],["Detalle",r=>r.detail,"mono"],["IP",r=>r.ip]],log.admin)))}
 };
+$app.replaceChildren(h("main",{id:"contenido",tabindex:"-1"},h("p",{class:"loading",role:"status"},"Cargando…")));
 route();
 </script>
 </body>

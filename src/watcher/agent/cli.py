@@ -120,6 +120,96 @@ def cmd_toggle(home: Path, enable: bool) -> int:
     return 0
 
 
+def _find_spool(source: Path) -> Path | None:
+    """Accepts the spool file, the old data folder or the backup folder that holds data/."""
+    for candidate in (source, source / "spool.db", source / "data" / "spool.db"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def cmd_recover(home: Path, args) -> int:
+    """Re-queue the unsent events of an old spool (left behind by a re-enrollment) under the current
+    identity. Each event keeps its event_id, timestamp and content; it is re-chained on top of the
+    current spool and carries `recovered` with its original endpoint, seq and hash. A RECOVERY event
+    records the import, so the repository shows that these events were re-sealed and from where."""
+    import hashlib
+    import shutil
+    import sqlite3
+    import time
+    import uuid
+
+    from ..common.chain import iso
+    creds = load_credentials(home)
+    if not creds:
+        print(f"not enrolled ({home / 'credentials.json'}); run `watcher-agent enroll` first", file=sys.stderr)
+        return 2
+    status_path = home / "status.json"
+    if status_path.exists():
+        status = json.loads(status_path.read_text(encoding="utf-8"))
+        if status.get("state") != "STOPPED" and _pid_alive(status.get("pid", -1)):
+            print("the agent is running: stop it first (Stop-ScheduledTask WatcherAuditAgent / watcher-agent stop)",
+                  file=sys.stderr)
+            return 1
+    source = _find_spool(Path(args.source))
+    if source is None:
+        print(f"no spool.db found in {args.source}", file=sys.stderr)
+        return 2
+    target = home / "data" / "spool.db"
+    if target.exists() and source.resolve() == target.resolve():
+        print("source is the agent's current spool", file=sys.stderr)
+        return 2
+
+    old = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    try:
+        rows = [json.loads(b) for (b,) in old.execute("SELECT body FROM events ORDER BY seq")]
+        evidence = [r[0] for r in old.execute("SELECT sha256 FROM evidence_queue ORDER BY queued_at")]
+    finally:
+        old.close()
+    if not rows:
+        print(f"no pending events in {source}")
+        return 0
+    fingerprint = rows[-1]["integrity"]["event_hash"]
+    spool = Spool(target)
+    try:
+        if spool.kv_get(f"recovered:{fingerprint}") and not args.force:
+            print(f"{source} was already recovered into this agent; use --force to import it again",
+                  file=sys.stderr)
+            return 1
+        endpoint_id = creds["endpoint_id"]
+        for ev in rows:
+            ev["recovered"] = {"from_endpoint_id": ev.get("endpoint_id"), "original_seq": ev.get("seq"),
+                               "original_hash": ev["integrity"]["event_hash"]}
+            ev["endpoint_id"] = endpoint_id
+        old_ids = sorted({ev["recovered"]["from_endpoint_id"] for ev in rows if ev["recovered"]["from_endpoint_id"]})
+        summary = {
+            "event_id": str(uuid.uuid4()), "endpoint_id": endpoint_id, "timestamp": iso(), "recorded_at": iso(),
+            "event_type": "SPOOL_RECOVERED", "actor": {"user": getpass.getuser()}, "resource": {"path": str(source)},
+            "session": None, "evidence": None,
+            "data": {"events": len(rows), "from_endpoint_ids": old_ids,
+                     "original_seq_range": [rows[0].get("seq"), rows[-1].get("seq")],
+                     "original_head_hash": fingerprint,
+                     "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest()},
+            "agent": {"version": __version__, "platform": sys.platform},
+        }
+        spool.append_many([summary] + rows)
+        staging_old, staging_new = source.parent / "staging", home / "data" / "staging"
+        staging_new.mkdir(parents=True, exist_ok=True)
+        copied = 0
+        for sha in evidence:
+            src = staging_old / sha
+            if src.is_file() and not spool.evidence_known(sha):
+                shutil.copy2(src, staging_new / sha)
+                spool.evidence_enqueue(sha, src.stat().st_size)
+                copied += 1
+        spool.kv_set(f"recovered:{fingerprint}", iso(time.time()))
+    finally:
+        spool.close()
+    print(f"recovered {len(rows)} events and {copied} evidence files from {source} as {endpoint_id}; "
+          "they are sent when the agent starts")
+    return 0
+
+
 def _pid_alive(pid: int) -> bool:
     import psutil
     return psutil.pid_exists(pid)
@@ -160,6 +250,9 @@ def main(argv=None) -> int:
     sub.add_parser("disable", help="turn auditing off (recorded centrally)")
     status = sub.add_parser("status", help="show the verifiable agent state")
     status.add_argument("--json", action="store_true")
+    recover = sub.add_parser("recover", help="re-queue unsent events of an old spool (after re-enrolling)")
+    recover.add_argument("source", help="old spool.db, its data folder, or the backup folder that holds data/")
+    recover.add_argument("--force", action="store_true", help="import even if this spool was already recovered")
     args = parser.parse_args(argv)
     home = Path(args.home) if args.home else default_home()
     if args.cmd == "enroll":
@@ -170,6 +263,8 @@ def main(argv=None) -> int:
         return cmd_stop(home, args)
     if args.cmd in ("enable", "disable"):
         return cmd_toggle(home, args.cmd == "enable")
+    if args.cmd == "recover":
+        return cmd_recover(home, args)
     return cmd_status(home, args)
 
 

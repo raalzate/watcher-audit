@@ -1,4 +1,4 @@
-"""watcher-server: run | info | verify"""
+"""watcher-server: run | info | verify | set-password"""
 from __future__ import annotations
 
 import argparse
@@ -23,6 +23,8 @@ def main(argv=None) -> int:
     run.add_argument("--checkpoint-interval", type=float, default=300)
     sub.add_parser("info", help="print the enrollment token and the dashboard password")
     sub.add_parser("verify", help="verify the hash chain, checkpoints and evidence; exit 1 on failure")
+    pw = sub.add_parser("set-password", help="change the dashboard password (takes effect at the next login)")
+    pw.add_argument("password", nargs="?", help="new password; omit it to type it without echo")
     args = parser.parse_args(argv)
     data = Path(args.data)
     data.mkdir(parents=True, exist_ok=True)
@@ -46,6 +48,23 @@ def main(argv=None) -> int:
 
     from .store import Store
     store = Store(data)
+    if args.cmd == "set-password":
+        new = args.password
+        if not new:
+            import getpass
+            new = getpass.getpass("Nueva contraseña del dashboard: ")
+            if new != getpass.getpass("Repítala: "):
+                print("Las contraseñas no coinciden.", file=sys.stderr)
+                return 1
+        if not new:
+            print("La contraseña no puede estar vacía.", file=sys.stderr)
+            return 1
+        store.set_admin_password(new)
+        store.admin_action("cli", "PASSWORD_CHANGED", {}, "local")
+        if os.environ.get("WATCHER_ADMIN_PASSWORD"):
+            print("Aviso: WATCHER_ADMIN_PASSWORD está definida y tiene prioridad sobre la contraseña guardada.")
+        print("Contraseña cambiada. Rige desde el próximo inicio de sesión.")
+        return 0
     if args.cmd == "info":
         print(f"data directory : {data.resolve()}")
         print(f"enroll token   : {store.secrets['enroll_token']}")

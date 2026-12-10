@@ -57,6 +57,28 @@ class Spool:
             self.count += 1
         return event
 
+    def append_many(self, events: list[dict]) -> int:
+        """Chain several events on top of the current head in a single transaction."""
+        with self.lock:
+            head = self.head()
+            seq, prev = head["seq"], head["hash"]
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                for event in events:
+                    seq += 1
+                    event["seq"] = seq
+                    seal(event, prev)
+                    prev = event["integrity"]["event_hash"]
+                    self.db.execute("INSERT INTO events(seq, body) VALUES(?,?)", (seq, json.dumps(event)))
+                self.db.execute("INSERT INTO kv(k,v) VALUES('head',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                                (json.dumps({"seq": seq, "hash": prev}),))
+                self.db.execute("COMMIT")
+            except Exception:
+                self.db.execute("ROLLBACK")
+                raise
+            self.count = self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        return len(events)
+
     def pending(self, limit: int) -> list[dict]:
         with self.lock:
             rows = self.db.execute("SELECT body FROM events ORDER BY seq LIMIT ?", (limit,)).fetchall()

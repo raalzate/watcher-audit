@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 from ...common.chain import iso
 from ...common.redact import redact_text
-from ..procinfo import emit_process
+from ..procinfo import emit_process, mark_own
 
 NS = "{http://schemas.microsoft.com/win/2004/08/events/event}"
 SYSMON = "Microsoft-Windows-Sysmon/Operational"
@@ -133,11 +133,19 @@ class WinEventLogSource:
         self.channels: list[str] = []
 
     def _query(self, channel: str, extra: list[str]) -> str:
-        res = subprocess.run(["wevtutil", "qe", channel, "/f:xml", *extra], capture_output=True, timeout=30,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if res.returncode != 0:
-            raise RuntimeError(_decode_console(res.stderr).strip() or f"wevtutil exit {res.returncode}")
-        return _decode_console(res.stdout)
+        args = ["wevtutil", "qe", channel, "/f:xml", *extra]
+        proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        mark_own(self.agent, proc.pid)   # ni wevtutil ni su conhost son actividad del equipo
+        try:
+            out, err = proc.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise subprocess.TimeoutExpired(args, 30) from None
+        if proc.returncode != 0:
+            raise RuntimeError(_decode_console(err).strip() or f"wevtutil exit {proc.returncode}")
+        return _decode_console(out)
 
     def start(self) -> None:
         missing = []

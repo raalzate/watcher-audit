@@ -1,10 +1,8 @@
 """HTTP API: agent ingest (/api/v1/*) and audit dashboard (/api/*)."""
 from __future__ import annotations
 
-import csv
 import hashlib
 import hmac
-import io
 import json
 import os
 import secrets
@@ -16,6 +14,8 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from ..common import remote_config
+from . import reports
 from .store import _SHA, LOG_GROUP_KEYS, Store
 
 STATIC = Path(__file__).parent / "static"
@@ -133,7 +133,7 @@ def create_app(data_dir: Path | str, *, heartbeat_timeout: float = 45, checkpoin
         if len(recent) >= 10:
             raise HTTPException(429, "too many failed attempts; wait a few minutes")
         body = await request.json()
-        if not hmac.compare_digest(str(body.get("password", "")), store.secrets["admin_password"]):
+        if not hmac.compare_digest(str(body.get("password", "")), store.admin_password()):
             failed_logins[who] = recent + [time.time()]
             store.admin_action("?", "LOGIN_FAILED", {}, who)
             raise HTTPException(401, "wrong password")
@@ -182,6 +182,35 @@ def create_app(data_dir: Path | str, *, heartbeat_timeout: float = 45, checkpoin
                 (int(enabled), who, endpoint_id))
         store.admin_action(who, "AUDIT_ENABLE" if enabled else "AUDIT_DISABLE", {"endpoint": endpoint_id}, ip(request))
         return {"ok": True, "note": "the agent applies it at its next heartbeat and records AUDIT_STARTED/AUDIT_STOPPED"}
+
+    @app.get("/api/endpoints/{endpoint_id}/config")
+    def get_config(endpoint_id: str, _: str = Depends(admin)):
+        ep = next((e for e in store.endpoints() if e["id"] == endpoint_id), None)
+        if not ep:
+            raise HTTPException(404, "unknown endpoint")
+        detail = ep.get("detail") or {}
+        desired = store.desired_config(endpoint_id)
+        return {"endpoint": {"id": ep["id"], "hostname": ep["hostname"], "platform": ep["platform"],
+                             "state": ep["state"], "enabled": ep["enabled"], "last_seen": ep["last_seen"]},
+                "desired": desired, "reported": detail.get("config"), "applied_rev": detail.get("config_rev", 0),
+                "watching": detail.get("watching", []),
+                "pending": bool(desired and desired["rev"] > (detail.get("config_rev") or 0)),
+                "labels": remote_config.LABELS, "max_mb": remote_config.MAX_EVIDENCE_MB}
+
+    @app.post("/api/endpoints/{endpoint_id}/config")
+    async def set_config(endpoint_id: str, request: Request, who: str = Depends(admin)):
+        body = await request.json()
+        settings, errors = remote_config.validate(body.get("settings"))
+        if errors:
+            return JSONResponse({"detail": "La configuración tiene errores.", "errors": errors}, status_code=422)
+        targets = [e["id"] for e in store.endpoints()] if body.get("all") else [endpoint_id]
+        if not body.get("all") and not store.q("SELECT 1 FROM endpoints WHERE id=?", (endpoint_id,)):
+            raise HTTPException(404, "unknown endpoint")
+        revs = {t: store.push_config(t, settings, who) for t in targets}
+        store.admin_action(who, "CONFIG_PUSH" if settings else "CONFIG_RESET",
+                           {"endpoints": targets, "settings": settings}, ip(request))
+        return {"ok": True, "revs": revs, "endpoints": len(targets),
+                "note": "Cada agente la aplica en su próximo latido, sin reiniciar."}
 
     def filters(request: Request) -> dict:
         return {k: v for k, v in request.query_params.items()
@@ -271,32 +300,79 @@ def create_app(data_dir: Path | str, *, heartbeat_timeout: float = 45, checkpoin
                 "admin": store.q("SELECT * FROM admin_actions ORDER BY id DESC LIMIT 200")}
 
     @app.get("/api/export")
-    def export(request: Request, format: str = "json", who: str = Depends(admin)):
+    def export(request: Request, format: str = "json", tz: str = "", who: str = Depends(admin)):
         f = filters(request)
         rows = store.events(f, limit=100000)
         rows.reverse()  # chronological
         store.admin_action(who, "EXPORT", {"format": format, "filters": f, "events": len(rows)}, ip(request))
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-        if format == "csv":
-            buf = io.StringIO()
-            out = csv.writer(buf)
-            out.writerow(["timestamp", "endpoint_id", "seq", "event_type", "user", "process", "pid", "cmdline", "path",
-                          "sha256", "session_id", "evidence_sha256", "event_hash", "previous_hash", "event_id"])
-            for r in rows:
-                actor = r["body"].get("actor") or {}
-                cells = [r["ts"], r["endpoint_id"], r["seq"], r["event_type"], r["user"], r["process"],
-                         actor.get("pid"), actor.get("cmdline"), r["path"], r["sha256"], r["session_id"],
-                         r["evidence_sha256"], r["event_hash"], r["body"]["integrity"]["previous_hash"], r["event_id"]]
-                # neutralise spreadsheet formulas: file names and command lines are attacker-controlled
-                out.writerow(["'" + c if isinstance(c, str) and c[:1] in "=+-@\t\r" else c for c in cells])
-            return Response(buf.getvalue(), media_type="text/csv", headers={
-                "Content-Disposition": f'attachment; filename="watcher-export-{stamp}.csv"'})
+        if format == "csv":  # para personas: español, hora local, «;» para Excel en español
+            zone = reports.tz_from_js(tz or None)
+            ctx = reports.Context(store)
+            text = reports.csv_text([reports.human_row(r, ctx, zone) for r in rows], zone)
+            return Response(text.encode("utf-8"), media_type="text/csv; charset=utf-8", headers={
+                "Content-Disposition": f'attachment; filename="watcher-eventos-{stamp}.csv"'})
         bodies = [r["body"] for r in rows]
         payload = {"exported_at": stamp, "filters": f, "count": len(bodies),
                    "content_sha256": hashlib.sha256(json.dumps(bodies, sort_keys=True).encode()).hexdigest(),
                    "events": bodies}
         return Response(json.dumps(payload, indent=1), media_type="application/json", headers={
             "Content-Disposition": f'attachment; filename="watcher-export-{stamp}.json"'})
+
+    # ------------------------------------------------------------ búsqueda e informes para personas
+    @app.get("/api/files/search")
+    def file_search(q: str = "", endpoint: str = "", tz: str = "", _: str = Depends(admin)):
+        return reports.search_files(store, q, reports.tz_from_js(tz or None), endpoint or None)
+
+    @app.get("/api/report")
+    def report(request: Request, q: str = "", session: str = "", endpoint: str = "", tz: str = "",
+               format: str = "zip", who: str = Depends(admin)):
+        """Informe ZIP (informe.html + eventos.csv + copias + manifiesto) de una búsqueda, una sesión o un periodo."""
+        zone = reports.tz_from_js(tz or None)
+        ctx = reports.Context(store)
+        files = None
+        if q:
+            found = reports.search_files(store, q, zone, endpoint or None)
+            files = found["files"]
+            rows = sorted((e for f in files for e in f["eventos"]), key=lambda e: e["ts"])
+            title = f"Archivos que coinciden con «{q}»"
+            criteria = [("Búsqueda", q), ("Archivos encontrados", str(len(files)))]
+        else:
+            f = {k: v for k, v in filters(request).items() if k in ("endpoint", "from", "to", "session", "type")}
+            if session:
+                s = store.q("SELECT * FROM sessions WHERE session_id=?", (session,))
+                if not s:
+                    raise HTTPException(404, "unknown session")
+                s = s[0]
+                detail = json.loads(s["detail"] or "{}")
+                label = reports.session_text({**detail, "provider": s["provider"], "remote_host": s["remote"]})
+                title = f"Sesión remota {label}"
+                criteria = [("Sesión", label), ("Equipo", ctx.host(s["endpoint_id"])),
+                            ("Desde", reports.local(s["started"], zone)),
+                            ("Hasta", reports.local(s["ended"], zone) if s["ended"] else "sigue abierta")]
+            else:
+                title = "Actividad del periodo"
+                criteria = [("Equipo", ctx.host(f.get("endpoint")) or "todos"), ("Desde", f.get("from") or "el inicio"),
+                            ("Hasta", f.get("to") or "ahora")]
+            raw = store.events(f, limit=reports.MAX_REPORT_EVENTS)
+            raw.reverse()
+            rows = [reports.human_row(r, ctx, zone) for r in raw]
+        criteria.append(("Zona horaria", reports.tz_name(zone)))
+        stamp = reports.stamp()
+        if format == "csv":
+            store.admin_action(who, "REPORT", {"format": "csv", "q": q, "session": session, "events": len(rows)},
+                               ip(request))
+            return Response(reports.csv_text(rows, zone).encode("utf-8"), media_type="text/csv; charset=utf-8",
+                            headers={"Content-Disposition": f'attachment; filename="watcher-informe-{stamp}.csv"'})
+        data, shas = reports.build_zip(store, ctx, title, criteria, rows, files, zone, who)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        for sha in shas:  # cada copia incluida cuenta como descarga de evidencia
+            store.x("INSERT INTO evidence_access(ts, who, sha256, action, ip) VALUES(?,?,?,?,?)",
+                    (now, who, sha, "DOWNLOAD_IN_REPORT", ip(request)))
+        store.admin_action(who, "REPORT", {"format": "zip", "q": q, "session": session, "events": len(rows),
+                                           "evidence": len(shas)}, ip(request))
+        return Response(data, media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="watcher-informe-{stamp}.zip"'})
 
     @app.get("/")
     def index():

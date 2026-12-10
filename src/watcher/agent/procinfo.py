@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 
 from ..common.redact import redact_args, redact_text
 
@@ -49,9 +50,32 @@ def find_script(interp: str, args: list[str], cwd: str | None) -> str | None:
     return None
 
 
+_OWN_TTL = 300
+
+
+def mark_own(agent, pid: int) -> None:
+    """Record a process the agent itself started (e.g. wevtutil) so it and its children are not audited."""
+    agent.__dict__.setdefault("own_pids", {})[pid] = time.monotonic()
+
+
+def is_own(agent, pid: int, ppid: int | None) -> bool:
+    """True for the agent, its children and their descendants (wevtutil -> conhost). Descendants are
+    remembered for a while, because a child may be seen after its parent has already exited."""
+    own = agent.__dict__.setdefault("own_pids", {})
+    now = time.monotonic()
+    for k in [k for k, t in own.items() if now - t > _OWN_TTL]:
+        del own[k]
+    if pid == os.getpid() or ppid == os.getpid() or (ppid is not None and ppid in own):
+        own[pid] = now
+        return True
+    return False
+
+
 def emit_process(agent, *, name, exe, pid, ppid, parent, user, args: list[str] | None = None,
                  cmdline: str | None = None, cwd=None, started=None, exe_sha256=None, source="poll",
                  extra: dict | None = None):
+    if is_own(agent, pid, ppid):
+        return None
     pcfg = agent.cfg["processes"]
     proc_name = os.path.basename((exe or name or "").replace("\\", "/")).lower()
     excluded = {n.lower() for n in pcfg["exclude_names"]}
