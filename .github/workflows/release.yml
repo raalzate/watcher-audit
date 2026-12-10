@@ -42,7 +42,7 @@ jobs:
           mkdir -p out
           git archive --format=zip    --prefix=watcher/ -o out/watcher.zip    "$GITHUB_REF_NAME"
           git archive --format=tar.gz --prefix=watcher/ -o out/watcher.tar.gz "$GITHUB_REF_NAME"
-          uv build --wheel --out-dir out
+          uv build --wheel --out-dir out && rm -f out/.gitignore   # uv deja un .gitignore en out/
           cp deploy/windows/install.ps1 out/install.ps1
           cp deploy/macos/install.sh   out/install-macos.sh
           (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
