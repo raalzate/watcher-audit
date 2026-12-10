@@ -1,6 +1,6 @@
 # Operación de Watcher en Windows
 
-Abra PowerShell **como administrador**. Estos comandos aplican a la instalación de `deploy/windows/install.ps1`,
+Abra PowerShell **como administrador**. Estos comandos aplican a la instalación de Windows (ver [README](../README.md)),
 que guarda sus datos en `C:\ProgramData` y el programa en `C:\Program Files\Watcher`.
 
 ## Consultar el estado
@@ -12,6 +12,19 @@ $bin = "$env:ProgramFiles\Watcher\venv\Scripts"
 
 `connected True` indica que el agente llega al repositorio. `spool_depth` es el número de eventos aún pendientes
 de enviar.
+
+## Consultar la contraseña del dashboard
+
+En la instalación de Windows, el ejecutable está dentro de `venv\Scripts`. Ejecute desde PowerShell
+(como administrador si el directorio de datos no permite lectura):
+
+```powershell
+$bin = "$env:ProgramFiles\Watcher\venv\Scripts"
+& "$bin\watcher-server.exe" --data "$env:ProgramData\WatcherServer" info
+```
+
+La salida incluye `admin password` (contraseña del dashboard) y `enroll token`. No comparta la salida completa.
+Si el servidor usa otra carpeta de datos, reemplace `C:\ProgramData\WatcherServer` por la carpeta configurada.
 
 ## Pausar la auditoría
 
@@ -98,7 +111,52 @@ Compruebe que el estado muestre `connected True`. El dashboard estará vacío sa
 > historial central. El borrado central debe hacerse en el equipo que ejecuta el servidor; después hay que enrolar
 > de nuevo cada agente.
 
+### Limpiar también la contraseña y los secretos
+
+El procedimiento anterior conserva `server_secrets.json`, por lo que conserva la contraseña del dashboard y el
+token. Para reiniciarlos también, detenga Watcher como arriba y elimine ese archivo del servidor:
+
+```powershell
+Remove-Item "$serverData\server_secrets.json" -Force
+```
+
+Al iniciar el servidor se generarán una contraseña y un token nuevos. Consúltelos con el comando `info` anterior.
+Después de borrar `audit.db`, vuelva a enrolar el agente usando el token nuevo antes de iniciarlo. Esto invalida las
+credenciales anteriores; no borre `credentials.json` a menos que vaya a enrolar el agente de nuevo.
+
+## Re-enrolar el agente y recuperar los eventos pendientes
+
+Si `status` muestra `heartbeat rejected: HTTP 401 invalid agent credentials`, el servidor ya no conoce al agente
+(se borró o recreó `audit.db`). Los eventos que el agente no alcanzó a enviar siguen en su cola local, pero llevan
+el `endpoint_id` anterior y el servidor los rechaza. Este bloque re-enrola el agente y reencola esos eventos bajo la
+identidad nueva:
+
+```powershell
+$bin = "$env:ProgramFiles\Watcher\venv\Scripts"; $h = "$env:ProgramData\Watcher"
+$bk = "$h\backup-$(Get-Date -f yyyyMMdd-HHmmss)"
+$tok = [regex]::Match((& "$bin\watcher-server.exe" --data "$env:ProgramData\WatcherServer" info) -join "`n", 'enroll token\s*:\s*(\S+)').Groups[1].Value
+$url = (Get-Content "$h\credentials.json" -Raw | ConvertFrom-Json).server_url
+Stop-ScheduledTask WatcherAuditAgent; Start-Sleep 5
+New-Item -ItemType Directory $bk | Out-Null; Move-Item "$h\credentials.json", "$h\data" $bk
+& "$bin\watcher-agent.exe" --home $h enroll --server $url --token $tok
+& "$bin\watcher-agent.exe" --home $h recover $bk
+Start-ScheduledTask WatcherAuditAgent
+```
+
+La copia anterior queda en `$bk` y no se modifica. Cada evento recuperado conserva su `event_id`, su fecha y su
+contenido; se vuelve a sellar en la cadena nueva y lleva `recovered` con el `endpoint_id`, el `seq` y el hash
+originales. Un evento `SPOOL_RECOVERED` registra cuántos eventos se importaron, de dónde y el SHA-256 de la cola
+original. `recover` se niega si el agente está corriendo o si esa cola ya se importó. Si ya había hecho el respaldo
+a mano, basta con `watcher-agent recover <carpeta del respaldo>` con el agente detenido.
+
+Los eventos que el servidor había recibido antes de recrear `audit.db` no están en el agente: solo se recuperan
+desde un respaldo de `C:\ProgramData\WatcherServer`.
+
 ## Desinstalar
 
-Para quitar el programa pero conservar los datos, ejecute `deploy\windows\uninstall.ps1`. Para quitar también los
-datos y la identidad, use `deploy\windows\uninstall.ps1 -BorrarDatos`; el script pide escribir `BORRAR`.
+```powershell
+# Quita el programa y conserva datos y evidencias:
+powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\Watcher\uninstall.ps1"
+# Quita también datos, evidencias e identidad del equipo (pide escribir BORRAR):
+powershell -ExecutionPolicy Bypass -File "$env:ProgramFiles\Watcher\uninstall.ps1" -BorrarDatos
+```

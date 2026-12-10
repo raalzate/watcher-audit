@@ -78,3 +78,74 @@ def test_stale_stop_request_does_not_stop_next_start(tmp_path):
     finally:
         agent.request_stop("test")
         runner.join(10)
+
+
+def test_recover_requeues_old_spool_under_new_identity(tmp_path):
+    """Tras re-enrolar, la cola vieja (otro endpoint_id) se reencola y el repositorio la acepta."""
+    from fastapi.testclient import TestClient
+
+    from watcher.server.app import create_app
+
+    # cola vieja: eventos encadenados con el endpoint anterior, más una evidencia pendiente
+    backup = tmp_path / "backup"
+    old = Spool(backup / "data" / "spool.db")
+    for i in range(5):
+        old.append({"event_id": f"old-{i}", "endpoint_id": "ep-old", "timestamp": "2026-11-24T21:00:0%d.000Z" % i,
+                    "event_type": "FILE_CREATED", "resource": {"path": f"C:/x{i}"}, "data": {}})
+    (backup / "data" / "staging").mkdir()
+    (backup / "data" / "staging" / ("a" * 64)).write_bytes(b"evidence")
+    old.evidence_enqueue("a" * 64, 8)
+    old.close()
+
+    app = create_app(tmp_path / "srv", monitor=False)
+    client = TestClient(app)
+    creds = client.post("/api/v1/enroll", headers={"X-Enroll-Token": app.state.store.secrets["enroll_token"]},
+                        json={"hostname": "pc", "platform": "win32"}).json()
+    home = tmp_path / "agent"
+    home.mkdir()
+    (home / "credentials.json").write_text(json.dumps(
+        {"endpoint_id": creds["endpoint_id"], "api_key": creds["api_key"], "server_url": "http://x"}), encoding="utf-8")
+
+    assert cli.main(["--home", str(home), "recover", str(backup)]) == 0
+    assert cli.main(["--home", str(home), "recover", str(backup)]) == 1   # no se importa dos veces
+
+    spool = Spool(home / "data" / "spool.db")
+    events = spool.pending(100)
+    assert [e["event_type"] for e in events] == ["SPOOL_RECOVERED"] + ["FILE_CREATED"] * 5
+    assert events[0]["data"]["events"] == 5 and events[0]["data"]["from_endpoint_ids"] == ["ep-old"]
+    assert all(e["endpoint_id"] == creds["endpoint_id"] for e in events)
+    assert events[1]["recovered"]["from_endpoint_id"] == "ep-old" and events[1]["recovered"]["original_seq"] == 1
+    assert spool.evidence_pending() == ["a" * 64] and (home / "data" / "staging" / ("a" * 64)).exists()
+
+    r = client.post("/api/v1/events", json={"events": events},
+                    headers={"Authorization": f"Bearer {creds['api_key']}"})
+    assert r.status_code == 200 and r.json()["accepted"] == 6
+
+
+def test_recover_refuses_while_agent_runs(tmp_path):
+    import os
+    (tmp_path / "credentials.json").write_text(json.dumps(
+        {"endpoint_id": "ep-new", "api_key": "k", "server_url": "http://x"}), encoding="utf-8")
+    (tmp_path / "status.json").write_text(json.dumps({"state": "ACTIVE", "pid": os.getpid()}), encoding="utf-8")
+    Spool(tmp_path / "old" / "spool.db").close()
+    assert cli.main(["--home", str(tmp_path), "recover", str(tmp_path / "old")]) == 1
+
+
+def test_agent_children_and_grandchildren_are_not_audited(tmp_path):
+    """wevtutil (hijo del agente) y el conhost que Windows le abre (nieto) no son actividad del equipo."""
+    import os
+
+    from watcher.agent.procinfo import emit_process, mark_own
+    agent = make_agent(tmp_path)
+    before = agent.spool.count
+    common = dict(user="NT AUTHORITY\\SYSTEM", args=None, cmdline=None)
+    assert emit_process(agent, name="wevtutil.exe", exe=None, pid=9001, ppid=os.getpid(), parent="python.exe",
+                        **common) is None
+    assert emit_process(agent, name="conhost.exe", exe=None, pid=9002, ppid=9001, parent="wevtutil.exe",
+                        **common) is None
+    mark_own(agent, 9100)   # registrado al lanzarlo: su conhost se descarta aunque se vea primero
+    assert emit_process(agent, name="conhost.exe", exe=None, pid=9101, ppid=9100, parent="wevtutil.exe",
+                        **common) is None
+    assert agent.spool.count == before
+    emit_process(agent, name="notepad.exe", exe=None, pid=9200, ppid=1, parent="explorer.exe", **common)
+    assert agent.spool.count == before + 1
