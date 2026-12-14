@@ -20,6 +20,9 @@ from .store import _SHA, LOG_GROUP_KEYS, Store
 
 STATIC = Path(__file__).parent / "static"
 SESSION_TTL = 8 * 3600
+LOGIN_MAX_FAILS = 10      # intentos fallidos por IP...
+LOGIN_WINDOW = 300        # ...en esta ventana (s), y luego se espera a que el más viejo salga de ella
+CONFIRM_WORD = "BORRAR"
 
 
 def create_app(data_dir: Path | str, *, heartbeat_timeout: float = 45, checkpoint_interval: float = 300,
@@ -126,17 +129,47 @@ def create_app(data_dir: Path | str, *, heartbeat_timeout: float = 45, checkpoin
         return JSONResponse({"status": status, "sha256": sha}, status_code=201 if status == "stored" else 200)
 
     # ------------------------------------------------------------ dashboard auth
+    def recent_fails(who: str) -> list[float]:
+        recent = [t for t in failed_logins.get(who, []) if time.time() - t < LOGIN_WINDOW]
+        failed_logins[who] = recent
+        return recent
+
+    def locked_out(who: str) -> JSONResponse | None:
+        recent = recent_fails(who)
+        if len(recent) < LOGIN_MAX_FAILS:
+            return None
+        wait = max(1, int(LOGIN_WINDOW - (time.time() - recent[-LOGIN_MAX_FAILS])) + 1)
+        return JSONResponse({"detail": "too many failed attempts", "retry_after": wait}, status_code=429,
+                            headers={"Retry-After": str(wait)})
+
+    def wrong_password(who: str, action: str) -> JSONResponse:
+        failed_logins[who] = recent_fails(who) + [time.time()]
+        store.admin_action("?" if action == "LOGIN_FAILED" else "admin", action, {}, who)
+        return locked_out(who) or JSONResponse(
+            {"detail": "wrong password", "attempts_left": LOGIN_MAX_FAILS - len(failed_logins[who])}, status_code=401)
+
+    def check_password(request: Request, password) -> JSONResponse | None:
+        """Las acciones que borran piden la contraseña otra vez; cuenta como intento de login."""
+        who = ip(request)
+        blocked = locked_out(who)
+        if blocked:
+            return blocked
+        if not hmac.compare_digest(str(password or ""), store.admin_password()):
+            resp = wrong_password(who, "PASSWORD_CHECK_FAILED")
+            resp.status_code = 429 if resp.status_code == 429 else 403   # 401 cerraría la sesión en el dashboard
+            return resp
+        return None
+
     @app.post("/api/login")
     async def login(request: Request):
         who = ip(request)
-        recent = [t for t in failed_logins.get(who, []) if time.time() - t < 300]
-        if len(recent) >= 10:
-            raise HTTPException(429, "too many failed attempts; wait a few minutes")
+        blocked = locked_out(who)
+        if blocked:
+            return blocked
         body = await request.json()
         if not hmac.compare_digest(str(body.get("password", "")), store.admin_password()):
-            failed_logins[who] = recent + [time.time()]
-            store.admin_action("?", "LOGIN_FAILED", {}, who)
-            raise HTTPException(401, "wrong password")
+            return wrong_password(who, "LOGIN_FAILED")
+        failed_logins.pop(who, None)
         token = secrets.token_urlsafe(32)
         admin_sessions[token] = time.time() + SESSION_TTL
         store.admin_action("admin", "LOGIN", {}, who)
@@ -155,7 +188,7 @@ def create_app(data_dir: Path | str, *, heartbeat_timeout: float = 45, checkpoin
     def overview(_: str = Depends(admin)):
         day_ago = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 86400))
         one = lambda sql, p=(): store.q(sql, p)[0]["n"]  # noqa: E731
-        endpoints = store.endpoints()
+        endpoints = [e for e in store.endpoints() if e["state"] != "RETIRED"]
         return {
             "endpoints": len(endpoints),
             "states": {s: sum(1 for e in endpoints if e["state"] == s) for s in {e["state"] for e in endpoints}},
@@ -182,6 +215,78 @@ def create_app(data_dir: Path | str, *, heartbeat_timeout: float = 45, checkpoin
                 (int(enabled), who, endpoint_id))
         store.admin_action(who, "AUDIT_ENABLE" if enabled else "AUDIT_DISABLE", {"endpoint": endpoint_id}, ip(request))
         return {"ok": True, "note": "the agent applies it at its next heartbeat and records AUDIT_STARTED/AUDIT_STOPPED"}
+
+    @app.post("/api/audit-all")
+    async def set_audit_all(request: Request, who: str = Depends(admin)):
+        """Pausar o reanudar la vigilancia en todos los equipos a la vez."""
+        enabled = bool((await request.json()).get("enabled"))
+        targets = [e["id"] for e in store.endpoints() if e["state"] not in ("RETIRED", "RETIRING")]
+        for t in targets:
+            store.x("UPDATE endpoints SET desired_enabled=?, desired_rev=desired_rev+1, desired_by=? WHERE id=?",
+                    (int(enabled), who, t))
+        store.admin_action(who, "AUDIT_ENABLE_ALL" if enabled else "AUDIT_DISABLE_ALL", {"endpoints": targets},
+                           ip(request))
+        return {"ok": True, "endpoints": len(targets)}
+
+    @app.post("/api/endpoints/{endpoint_id}/retire")
+    async def retire(endpoint_id: str, request: Request, who: str = Depends(admin)):
+        """action: retire (el agente se desinstala en su próximo latido; purge borra además sus datos locales),
+        cancel (mientras no lo haya hecho) o forget (equipo que ya no responde: sale de la lista ya)."""
+        body = await request.json()
+        action = body.get("action", "retire")
+        ep = next((e for e in store.endpoints() if e["id"] == endpoint_id), None)
+        if not ep:
+            raise HTTPException(404, "unknown endpoint")
+        if ep["state"] == "RETIRED":
+            raise HTTPException(409, "El equipo ya está retirado.")
+        if action == "retire":
+            store.request_retire(endpoint_id, bool(body.get("purge")), who)
+        elif action == "cancel":
+            store.cancel_retire(endpoint_id)
+        elif action == "forget":
+            store.forget(endpoint_id)
+        else:
+            raise HTTPException(400, "action must be retire, cancel or forget")
+        store.admin_action(who, {"retire": "ENDPOINT_RETIRE", "cancel": "ENDPOINT_RETIRE_CANCEL",
+                                 "forget": "ENDPOINT_FORGET"}[action],
+                           {"endpoint": endpoint_id, "hostname": ep["hostname"], "purge": bool(body.get("purge"))},
+                           ip(request))
+        return {"ok": True}
+
+    # ------------------------------------------------------------ mantenimiento: empezar de cero
+    @app.get("/api/repository")
+    def repository(_: str = Depends(admin)):
+        return {"stats": store.stats(), "archives": store.archives(), "confirm_word": CONFIRM_WORD}
+
+    @app.post("/api/repository/reset")
+    async def repository_reset(request: Request, who: str = Depends(admin)):
+        body = await request.json()
+        refused = check_password(request, body.get("password"))
+        if refused:
+            return refused
+        if str(body.get("confirm", "")).strip().upper() != CONFIRM_WORD:
+            raise HTTPException(400, f"Escriba {CONFIRM_WORD} para confirmar.")
+        retired = 0
+        if body.get("retire_all"):
+            for e in store.endpoints():
+                if e["state"] not in ("RETIRED", "RETIRING"):
+                    store.request_retire(e["id"], bool(body.get("purge_endpoints")), who)
+                    retired += 1
+            store.admin_action(who, "ENDPOINT_RETIRE_ALL", {"endpoints": retired,
+                                                            "purge": bool(body.get("purge_endpoints"))}, ip(request))
+        detail = store.reset(body.get("mode", "archive") != "delete", who, ip(request))
+        return {"ok": True, **detail, "retiring": retired}
+
+    @app.post("/api/repository/archives/{name}/delete")
+    async def delete_archive(name: str, request: Request, who: str = Depends(admin)):
+        body = await request.json()
+        refused = check_password(request, body.get("password"))
+        if refused:
+            return refused
+        if not store.delete_archive(name):
+            raise HTTPException(404, "unknown archive")
+        store.admin_action(who, "ARCHIVE_DELETED", {"archive": name}, ip(request))
+        return {"ok": True}
 
     @app.get("/api/endpoints/{endpoint_id}/config")
     def get_config(endpoint_id: str, _: str = Depends(admin)):

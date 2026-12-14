@@ -50,6 +50,9 @@ Más comandos (pausar, estado, reenrolar, recuperar eventos): [docs/OPERACION_WI
   actividad registra cada equipo. Se aplica en unos 15 s, sin reiniciar, y queda registrado quién lo hizo.
 - **Sesiones remotas**: todo lo que ocurrió mientras había un TeamViewer, AnyDesk o escritorio remoto abierto.
 - **Integridad**: comprueba que ningún registro ni evidencia fue alterado.
+- **Retirar** un equipo (en Endpoints y agentes): su agente se desinstala solo; el historial queda.
+- **Mantenimiento**: apagar o encender la vigilancia en todos los equipos, o **empezar de cero**
+  (vacía el repositorio archivando o borrando lo anterior, sin reinstalar).
 
 ## Publicar una versión
 

@@ -12,7 +12,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import stat
 import threading
 import time
 import uuid
@@ -33,7 +35,8 @@ CREATE TABLE IF NOT EXISTS endpoints (
   api_key_hash TEXT UNIQUE, enrolled_at TEXT, last_seen REAL, reported_state TEXT, enabled INTEGER,
   detail TEXT, spool_depth INTEGER, clock_skew REAL, last_seq INTEGER DEFAULT 0, last_hash TEXT,
   desired_enabled INTEGER, desired_rev INTEGER DEFAULT 0, desired_by TEXT,
-  disconnected INTEGER DEFAULT 0, stopped INTEGER DEFAULT 0);
+  disconnected INTEGER DEFAULT 0, stopped INTEGER DEFAULT 0,
+  retire_request TEXT, retired_at TEXT, chain_reset INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT UNIQUE, endpoint_id TEXT, seq INTEGER, ts TEXT,
   received_at TEXT, event_type TEXT, user TEXT, process TEXT, interpreter TEXT, path TEXT, sha256 TEXT,
@@ -66,6 +69,7 @@ EVENT_ALERTS = {
     "CHAIN_RESYNC": ("critical", "La cadena local del agente no coincidía con el repositorio (cola local perdida o alterada)"),
     "AGENT_UNCLEAN_SHUTDOWN": ("high", "El agente terminó sin apagado limpio (proceso terminado, fallo o corte de energía)"),
     "AGENT_STOPPED": ("high", "El agente fue detenido"),
+    "AGENT_RETIRED": ("info", "El equipo fue retirado: el agente se desinstala"),
     "AUDIT_STOPPED": ("high", "La auditoría fue desactivada"),
     "EVENTS_DROPPED": ("high", "El agente descartó eventos por cola local llena"),
     "CONFIG_CHANGED": ("medium", "La configuración del agente cambió"),
@@ -106,6 +110,25 @@ def _stream_name(hostname: str, prefix: str) -> str:
 MAX_DETAIL = 32000
 
 
+# Columnas que se agregaron después de la primera versión: una base vieja las recibe al abrirse.
+_ADDED_COLUMNS = {"endpoints": [("retire_request", "TEXT"), ("retired_at", "TEXT"), ("chain_reset", "INTEGER DEFAULT 0")]}
+ARCHIVE_DIR = "archivo"
+_ARCHIVE_NAME = re.compile(r"^\d{8}T\d{6}Z(-\d+)?$")
+
+
+def _force_rmtree(path: Path) -> None:
+    """Borra una carpeta aunque tenga archivos de solo lectura (las evidencias lo son a propósito)."""
+    def unlock(func, target, _exc):
+        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        func(target)
+    if path.exists():
+        shutil.rmtree(path, onerror=unlock)
+
+
+def _dir_size(path: Path) -> int:
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) if path.exists() else 0
+
+
 def _detail_json(detail) -> str:
     """El detalle del latido, siempre como JSON válido: si es muy grande se quitan campos, nunca se corta."""
     detail = dict(detail) if isinstance(detail, dict) else {}
@@ -123,18 +146,26 @@ class Store:
     def __init__(self, data_dir: Path | str):
         self.dir = Path(data_dir)
         self.evidence_dir = self.dir / "evidence"
+        self.lock = threading.RLock()
+        self._open()
+        self.secrets = self._load_secrets()
+
+    def _open(self) -> None:
         (self.evidence_dir / "tmp").mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.dir / "audit.db", check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
-        self.lock = threading.RLock()
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(_SCHEMA)
+        for table, columns in _ADDED_COLUMNS.items():
+            have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            for name, kind in columns:
+                if name not in have:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
         for table in IMMUTABLE:
             for op in ("UPDATE", "DELETE"):
                 self.db.execute(
                     f"CREATE TRIGGER IF NOT EXISTS {table}_no_{op.lower()} BEFORE {op} ON {table} "
                     f"BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END")
-        self.secrets = self._load_secrets()
 
     def _load_secrets(self) -> dict:
         path = self.dir / "server_secrets.json"
@@ -233,7 +264,27 @@ class Store:
         cfg = self.desired_config(endpoint_id)
         if cfg:
             out |= {"config_rev": cfg["rev"], "config": cfg["settings"]}
+        if ep["retire_request"] and not ep["retired_at"]:
+            out["retire"] = json.loads(ep["retire_request"])
         return out
+
+    # ------------------------------------------------------------ retirar equipos
+    def request_retire(self, endpoint_id: str, purge: bool, who: str) -> None:
+        """El agente recibe la orden en su próximo latido: registra AGENT_RETIRED, entrega lo pendiente y se desinstala."""
+        self.x("UPDATE endpoints SET retire_request=? WHERE id=? AND retired_at IS NULL",
+               (json.dumps({"purge": bool(purge), "by": who, "requested_at": iso()}), endpoint_id))
+
+    def cancel_retire(self, endpoint_id: str) -> None:
+        self.x("UPDATE endpoints SET retire_request=NULL WHERE id=? AND retired_at IS NULL", (endpoint_id,))
+
+    def forget(self, endpoint_id: str) -> None:
+        """Equipo que ya no responde (desinstalado a mano, formateado): sale de la lista sin esperar al agente.
+        Su historial queda; si el agente volviera a aparecer, recibe la orden de retirarse."""
+        with self.lock:
+            ep = self.q("SELECT retire_request FROM endpoints WHERE id=?", (endpoint_id,))
+            req = ep[0]["retire_request"] if ep else None
+            self.x("UPDATE endpoints SET retired_at=?, retire_request=? WHERE id=?",
+                   (iso(), req or json.dumps({"purge": False, "by": "forget", "requested_at": iso()}), endpoint_id))
 
     # ------------------------------------------------------------ configuración remota (historial append-only)
     def desired_config(self, endpoint_id: str) -> dict | None:
@@ -273,6 +324,9 @@ class Store:
         with self.lock:
             head = self.head(endpoint_id)
             seq, last_hash = head["seq"], head["hash"]
+            # Tras «empezar de cero» la cadena del repositorio vuelve a seq 0: el primer lote del agente
+            # (que sigue numerando) se rechaza a propósito para que se reencadene. No es una alerta.
+            fresh = bool(self.q("SELECT chain_reset FROM endpoints WHERE id=?", (endpoint_id,))[0]["chain_reset"])
             self.db.execute("BEGIN")
             try:
                 for ev in events:
@@ -294,7 +348,7 @@ class Store:
                     seq, last_hash = ev["seq"], ev["integrity"]["event_hash"]
                     accepted += 1
                 self.db.execute("UPDATE endpoints SET last_seq=?, last_hash=? WHERE id=?", (seq, last_hash, endpoint_id))
-                if error:
+                if error and not (fresh and seq == 0):
                     self.alert(endpoint_id, "CHAIN_BREAK", "critical", f"Lote rechazado: {error}")
                 self.db.execute("COMMIT")
             except Exception:
@@ -336,8 +390,19 @@ class Store:
             self.db.execute("UPDATE endpoints SET stopped=1, reported_state='STOPPED' WHERE id=?", (endpoint_id,))
         elif etype == "AGENT_STARTED":
             self.db.execute("UPDATE endpoints SET stopped=0 WHERE id=?", (endpoint_id,))
+        elif etype == "AGENT_RETIRED":
+            self.db.execute("UPDATE endpoints SET retired_at=COALESCE(retired_at, ?) WHERE id=?", (iso(), endpoint_id))
+        if etype == "CHAIN_RESYNC" and self.db.execute(
+                "SELECT chain_reset FROM endpoints WHERE id=?", (endpoint_id,)).fetchone()[0]:
+            self.db.execute("UPDATE endpoints SET chain_reset=0 WHERE id=?", (endpoint_id,))
+            self.db.execute("INSERT INTO alerts(ts, endpoint_id, kind, severity, message, event_id) VALUES(?,?,?,?,?,?)",
+                            (iso(), endpoint_id, etype, "info",
+                             "El agente reinició su cadena tras empezar de cero el repositorio", ev["event_id"]))
+            return
         if etype in EVENT_ALERTS:
             severity, message = EVENT_ALERTS[etype]
+            if etype == "AGENT_STOPPED" and str(data.get("reason", "")).startswith("retired"):
+                severity, message = "info", "El agente se detuvo para desinstalarse (equipo retirado)"
             extra = data.get("by") or data.get("reason") or data.get("source") or data.get("what")
             self.db.execute(
                 "INSERT INTO alerts(ts, endpoint_id, kind, severity, message, event_id) VALUES(?,?,?,?,?,?)",
@@ -376,6 +441,11 @@ class Store:
             ep.pop("api_key_hash")
             ep["state"] = ("STOPPED" if ep["stopped"] else "DISCONNECTED") if (ep["disconnected"] or ep["stopped"]) \
                 else ep["reported_state"]
+            ep["retire_request"] = json.loads(ep["retire_request"]) if ep["retire_request"] else None
+            if ep["retired_at"]:
+                ep["state"] = "RETIRED"
+            elif ep["retire_request"]:
+                ep["state"] = "RETIRING"
             ep["detail"] = json.loads(ep["detail"] or "{}")
             ep["last_seen"] = iso(ep["last_seen"]) if ep["last_seen"] else None
             ep["config_desired_rev"] = cfg_rev.get(ep["id"], 0)
@@ -527,9 +597,98 @@ class Store:
     def monitor_tick(self, heartbeat_timeout: float) -> None:
         now = time.time()
         with self.lock:
-            for ep in self.q("SELECT id, hostname, last_seen, stopped FROM endpoints WHERE disconnected=0"):
+            for ep in self.q("SELECT id, hostname, last_seen, stopped FROM endpoints"
+                             " WHERE disconnected=0 AND retired_at IS NULL"):
                 if ep["last_seen"] and now - ep["last_seen"] > heartbeat_timeout:
                     self.x("UPDATE endpoints SET disconnected=1 WHERE id=?", (ep["id"],))
                     how = "tras un apagado ordenado" if ep["stopped"] else "sin aviso de apagado"
                     self.alert(ep["id"], "AGENT_DISCONNECTED", "high",
                                f"Sin comunicación con el agente de {ep['hostname']} desde {iso(ep['last_seen'])} ({how})")
+
+    # ------------------------------------------------------------ empezar de cero
+    def stats(self) -> dict:
+        one = lambda sql: self.q(sql)[0]["n"]  # noqa: E731
+        return {"events": one("SELECT COUNT(*) AS n FROM events"),
+                "evidence": one("SELECT COUNT(*) AS n FROM evidence"),
+                "evidence_bytes": one("SELECT COALESCE(SUM(size),0) AS n FROM evidence"),
+                "endpoints": one("SELECT COUNT(*) AS n FROM endpoints WHERE retired_at IS NULL")}
+
+    def reset(self, archive: bool, who: str, ip: str) -> dict:
+        """Deja el repositorio vacío sin reinstalar nada.
+
+        Las tablas de auditoría son append-only y no se vacían: la base y las evidencias enteras se
+        mueven a archivo/<fecha>/ (o se borran si archive=False) y se abre una base nueva. Se conservan
+        la contraseña, el token de enrolamiento y los equipos no retirados (con su identidad, su
+        configuración y la orden de retiro si la tienen): siguen conectados y su cadena vuelve a empezar.
+        La base nueva registra quién lo hizo y qué se archivó o borró."""
+        with self.lock:
+            before = self.stats()
+            keep = self.q("SELECT * FROM endpoints WHERE retired_at IS NULL")
+            configs = {e["id"]: self.desired_config(e["id"]) for e in keep}
+            last_cfg = self.q("SELECT COALESCE(MAX(id), 0) AS n FROM endpoint_config")[0]["n"]
+            self.db.close()
+            files = [self.dir / n for n in ("audit.db", "audit.db-wal", "audit.db-shm")]
+            digest = hashlib.sha256()
+            with open(self.dir / "audit.db", "rb") as f:
+                while chunk := f.read(1024 * 1024):
+                    digest.update(chunk)
+            db_sha = digest.hexdigest()
+            target = None
+            if archive:
+                stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+                target, n = self.dir / ARCHIVE_DIR / stamp, 1
+                while target.exists():
+                    n += 1
+                    target = self.dir / ARCHIVE_DIR / f"{stamp}-{n}"
+                target.mkdir(parents=True)
+                for f in files:
+                    if f.exists():
+                        os.replace(f, target / f.name)
+                _force_rmtree(self.evidence_dir / "tmp")
+                if self.evidence_dir.exists():
+                    os.replace(self.evidence_dir, target / "evidence")
+                (target / "manifiesto.json").write_text(json.dumps(
+                    {"archived_at": iso(), "by": who, "ip": ip, "audit_db_sha256": db_sha, **before}, indent=2),
+                    encoding="utf-8")
+            else:
+                for f in files:
+                    if f.exists():
+                        f.unlink()
+                _force_rmtree(self.evidence_dir)
+            self._open()
+            cols = [c for c in keep[0]] if keep else []
+            for ep in keep:
+                ep.update(last_seq=0, last_hash=GENESIS, chain_reset=1)
+                self.db.execute(f"INSERT INTO endpoints({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                                [ep[c] for c in cols])
+            # Los agentes aplican una configuración solo si su número es mayor que el último aplicado:
+            # la numeración sigue donde iba y se vuelve a guardar la vigente de cada equipo.
+            self.db.execute("INSERT INTO sqlite_sequence(name, seq) VALUES('endpoint_config', ?)", (last_cfg,))
+            for endpoint_id, cfg in configs.items():
+                if cfg:
+                    self.push_config(endpoint_id, cfg["settings"], cfg["who"])
+            detail = {"mode": "archive" if archive else "delete", "previous": before, "audit_db_sha256": db_sha,
+                      "archive": target.name if target else None, "endpoints_kept": len(keep)}
+            self.admin_action(who, "REPOSITORY_RESET", detail, ip)
+            return detail
+
+    def archives(self) -> list[dict]:
+        root = self.dir / ARCHIVE_DIR
+        out = []
+        for d in sorted(root.iterdir(), reverse=True) if root.exists() else []:
+            if not (d.is_dir() and _ARCHIVE_NAME.match(d.name)):
+                continue
+            try:
+                info = json.loads((d / "manifiesto.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                info = {}
+            out.append({"name": d.name, "archived_at": info.get("archived_at"), "by": info.get("by"),
+                        "events": info.get("events"), "evidence": info.get("evidence"), "size": _dir_size(d)})
+        return out
+
+    def delete_archive(self, name: str) -> bool:
+        path = self.dir / ARCHIVE_DIR / name
+        if not _ARCHIVE_NAME.match(name) or not path.is_dir():
+            return False
+        _force_rmtree(path)
+        return True
