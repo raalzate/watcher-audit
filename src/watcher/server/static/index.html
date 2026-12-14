@@ -96,6 +96,9 @@ button.danger{background:var(--bad);border-color:var(--bad);color:#fff}
 .errbox{border:2px solid var(--bad);border-radius:8px;padding:10px 14px;margin-bottom:14px}.errbox:empty{display:none}
 .errbox ul{margin:6px 0 0;padding-left:18px}
 .status{border-radius:8px;padding:10px 14px;margin:10px 0 14px;background:var(--chip)}
+.cfg input[type=password]{font:inherit;width:100%;max-width:320px;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+.cfg .row>label .help{display:block}.danger-zone{border-color:var(--bad)}
+tr.retired td{color:var(--mute)}
 .sticky{position:sticky;bottom:-18px;background:var(--panel);padding:12px 0;border-top:1px solid var(--line);display:flex;gap:8px;flex-wrap:wrap}
 a.card{color:inherit;text-decoration:none}a.card:hover{border-color:var(--accent)}
 tr.click:focus-visible{outline-offset:-3px}
@@ -132,14 +135,14 @@ const utcToLocalInput=v=>{const d=toDate(v);return d?d.getFullYear()+"-"+pad(d.g
 const localInputToUtc=v=>v?new Date(v).toISOString().slice(0,19):"";
 const short=s=>s?s.slice(0,12)+"…":"—";
 const bytes=n=>n==null?"—":n<1024?n+" B":n<1048576?(n/1024).toFixed(1)+" KB":(n/1048576).toFixed(1)+" MB";
-const STATE={ACTIVE:"b-ok",DISABLED:"b-mute",STARTING:"b-warn",DEGRADED:"b-warn",DISCONNECTED:"b-bad",STOPPED:"b-bad",TAMPER_DETECTED:"b-bad"};
+const STATE={ACTIVE:"b-ok",DISABLED:"b-mute",STARTING:"b-warn",DEGRADED:"b-warn",DISCONNECTED:"b-bad",STOPPED:"b-bad",TAMPER_DETECTED:"b-bad",RETIRING:"b-warn",RETIRED:"b-mute"};
 const SEV={critical:"b-bad",high:"b-bad",medium:"b-warn",info:"b-mute"};
 const badge=(t,c,title)=>h("span",{class:"badge "+(c||""),title},t);
 const EV_ES={FILE_CREATED:"Archivo creado",FILE_MODIFIED:"Archivo modificado",FILE_DELETED:"Archivo borrado",FILE_MOVED:"Archivo movido",FILE_RENAMED:"Archivo renombrado",FILE_COPIED:"Archivo copiado",DIRECTORY_CREATED:"Carpeta creada",
   PROCESS_STARTED:"Programa abierto",POWERSHELL_SCRIPTBLOCK:"Script de PowerShell",NETWORK_CONNECTION:"Conexión de red",
   REMOTE_SESSION_STARTED:"Sesión remota iniciada",REMOTE_SESSION_ENDED:"Sesión remota terminada",REMOTE_AUTHENTICATION:"Inicio de sesión remoto",REMOTE_CONNECTION_LOST:"Sesión remota perdida",REMOTE_TRANSFER_DETECTED:"Transferencia remota",
   REMOVABLE_MEDIA_CONNECTED:"USB conectado",REMOVABLE_MEDIA_REMOVED:"USB retirado",WATCH_PATH_ADDED:"Carpeta vigilada añadida",WATCH_PATH_REMOVED:"Carpeta vigilada quitada",BASELINE_COMPLETED:"Inventario inicial completo",
-  AGENT_STARTED:"Agente iniciado",AGENT_STOPPED:"Agente detenido",AGENT_UNCLEAN_SHUTDOWN:"Apagado inesperado",AGENT_DISCONNECTED:"Agente sin conexión",AGENT_RECONNECTED:"Agente reconectado",
+  AGENT_STARTED:"Agente iniciado",AGENT_STOPPED:"Agente detenido",AGENT_RETIRED:"Equipo retirado",AGENT_UNCLEAN_SHUTDOWN:"Apagado inesperado",AGENT_DISCONNECTED:"Agente sin conexión",AGENT_RECONNECTED:"Agente reconectado",
   AUDIT_STARTED:"Vigilancia encendida",AUDIT_STOPPED:"Vigilancia apagada",CONFIG_CHANGED:"Configuración cambiada",CONFIG_REJECTED:"Configuración rechazada",
   TAMPER_DETECTED:"Manipulación detectada",CHAIN_BREAK:"Cadena rota",CHAIN_RESYNC:"Cadena resincronizada",EVENTS_DROPPED:"Eventos perdidos",SPOOL_RECOVERED:"Cola recuperada",SOURCE_FAILED:"Fuente con fallos",CLOCK_SKEW:"Reloj desfasado",EVIDENCE_REJECTED:"Copia rechazada"};
 const evName=t=>EV_ES[t]||t;
@@ -151,10 +154,17 @@ const busyBtn=(attrs,label,fn)=>{const b=h("button",{type:"button",...attrs},lab
 const panel=(title,...body)=>h("div",{class:"panel"},title&&h("h3",{},title),...body);
 
 const TZ=new Date().getTimezoneOffset();  // el servidor muestra las horas en la zona de este navegador
-const VIEWS=[["resumen","Resumen"],["buscar","Buscar archivo"],["logs","Logs"],["endpoints","Endpoints y agentes"],["timeline","Timeline"],["procesos","Procesos"],["comandos","Comandos"],["archivos","Archivos"],["evidencias","Evidencias"],["sesiones","Sesiones remotas"],["integridad","Integridad"],["alertas","Alertas"],["exportar","Exportar y accesos"]];
+const VIEWS=[["resumen","Resumen"],["buscar","Buscar archivo"],["logs","Logs"],["endpoints","Endpoints y agentes"],["timeline","Timeline"],["procesos","Procesos"],["comandos","Comandos"],["archivos","Archivos"],["evidencias","Evidencias"],["sesiones","Sesiones remotas"],["integridad","Integridad"],["alertas","Alertas"],["exportar","Exportar y accesos"],["mantenimiento","Mantenimiento"]];
 let endpointsCache=[];
-function showLogin(msg){closeDrawer();const pw=h("input",{type:"password",id:"login-pw",autocomplete:"current-password",autofocus:true,"aria-describedby":"login-err"});const err=h("div",{class:"err",id:"login-err",role:"alert"},msg||"");
-  $app.replaceChildren(h("main",{id:"contenido",tabindex:"-1",style:"display:flex"},h("form",{id:"login",on:{submit:async e=>{e.preventDefault();const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw.value})});if(r.ok)route();else{err.textContent=r.status===429?"Demasiados intentos. Espere unos minutos.":"Contraseña incorrecta.";pw.setAttribute("aria-invalid","true");pw.focus()}}}},h("h1",{style:"font-size:20px;margin:0"},"Watcher"),h("p",{class:"sub"},"Repositorio de auditoría de endpoints"),h("label",{for:"login-pw",style:"font-size:13px;color:var(--ink)"},"Contraseña de custodio"),pw,h("button",{class:"primary"},"Entrar"),err)))}
+function showLogin(msg){closeDrawer();const btn=h("button",{class:"primary"},"Entrar");const pw=h("input",{type:"password",id:"login-pw",autocomplete:"current-password",autofocus:true,"aria-describedby":"login-err"});const err=h("div",{class:"err",id:"login-err",role:"alert"},msg||"");
+  $app.replaceChildren(h("main",{id:"contenido",tabindex:"-1",style:"display:flex"},h("form",{id:"login",on:{submit:async e=>{e.preventDefault();const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw.value})});if(r.ok)return route();const j=await r.json().catch(()=>({}));pw.setAttribute("aria-invalid","true");
+    if(r.status===429)return lockout(j.retry_after,err,btn,pw);err.textContent="Contraseña incorrecta."+(j.attempts_left!=null?" "+leftText(j.attempts_left):"");pw.focus()}}},h("h1",{style:"font-size:20px;margin:0"},"Watcher"),h("p",{class:"sub"},"Repositorio de auditoría de endpoints"),h("label",{for:"login-pw",style:"font-size:13px;color:var(--ink)"},"Contraseña de custodio"),pw,btn,err)))}
+const waitText=s=>s>=90?Math.ceil(s/60)+" minutos":Math.max(1,Math.round(s))+" segundos";
+const leftText=n=>n===1?"Le queda 1 intento antes de una espera de 5 minutos.":"Le quedan "+n+" intentos antes de una espera de 5 minutos.";
+// Bloqueo por intentos fallidos: cuenta regresiva y botón desactivado hasta que se pueda volver a probar.
+let lockTimer;function lockout(secs,err,btn,pw){let left=Math.max(1,secs||300);clearInterval(lockTimer);btn.disabled=true;
+  const tick=()=>{if(!err.isConnected)return clearInterval(lockTimer);if(left<=0){clearInterval(lockTimer);btn.disabled=false;err.textContent="Ya puede volver a intentar.";pw.focus();return}
+    err.textContent="Demasiados intentos fallidos desde este equipo. Podrá volver a intentar en "+waitText(left)+".";left--};tick();lockTimer=setInterval(tick,1000)}
 function shell(view,alerts){const main=h("main",{id:"contenido",tabindex:"-1"});
   $app.replaceChildren(h("nav",{"aria-label":"Secciones"},h("h1",{},"Watcher",h("small",{},"Auditoría de endpoints")),VIEWS.map(([id,name])=>h("a",{class:id===view?"on":"",href:"#"+id,"aria-current":id===view?"page":null},name,id==="alertas"&&alerts?h("span",{class:"count","aria-label":alerts+" sin atender"},alerts):null)),h("button",{type:"button",class:"link",on:{click:async()=>{await post("/api/logout");showLogin()}}},"Salir")),main);return main}
 // Avisos breves que los lectores de pantalla anuncian sin mover el foco.
@@ -172,6 +182,26 @@ $drawer.addEventListener("keydown",e=>{if(e.key!=="Tab")return;const f=[...$draw
 function ask(title,text,okLabel,danger){return new Promise(res=>{const d=h("dialog",{"aria-labelledby":"dlg-t","aria-describedby":"dlg-d"},h("h2",{id:"dlg-t"},title),h("p",{id:"dlg-d"},text),
   h("div",{class:"actions"},h("button",{type:"button",on:{click:()=>d.close("no")}},"Cancelar"),h("button",{type:"button",class:danger?"danger":"primary",on:{click:()=>d.close("si")}},okLabel)));
   d.addEventListener("close",()=>{d.remove();res(d.returnValue==="si")});document.body.append(d);d.showModal();d.querySelector(".actions button").focus()})}
+function dialogBox(title,body,buttons,onClose){const d=h("dialog",{class:"cfg","aria-labelledby":"dlg-t","aria-describedby":"dlg-d"},h("h2",{id:"dlg-t"},title),body);d.append(h("div",{class:"actions"},buttons(d)));
+  d.addEventListener("close",()=>{d.remove();onClose(d.returnValue)});document.body.append(d);d.showModal();return d}
+// Retirar un equipo: el agente se desinstala solo; con la casilla borra además sus datos locales.
+function askRetire(e){return new Promise(res=>{const purge=h("input",{type:"checkbox",id:"ret-purge","aria-describedby":"ret-purge-help"});const offline=["DISCONNECTED","STOPPED"].includes(e.state);
+  const d=dialogBox("¿Retirar "+e.hostname+"?",[h("p",{id:"dlg-d"},"El agente deja de vigilar, envía lo que tenga pendiente y se desinstala solo del equipo. El historial de "+e.hostname+" se queda en el repositorio. Para volver a vigilarlo habrá que instalar el agente otra vez."),
+      offline?h("p",{class:"status"},h("b",{},"El equipo no responde ahora. "),"Se retirará cuando vuelva a conectarse. Si ya no existe o el agente se quitó a mano, use «Quitar de la lista»."):null,
+      h("label",{class:"check",for:"ret-purge"},purge,h("span",{},"Borrar también los datos del agente en el equipo",h("span",{class:"help",id:"ret-purge-help"},"Su cola local y las copias que no alcanzó a enviar. No se puede deshacer.")))],
+    d=>[h("button",{type:"button",on:{click:()=>d.close("no")}},"Cancelar"),offline?h("button",{type:"button",on:{click:()=>d.close("forget")}},"Quitar de la lista"):null,h("button",{type:"button",class:"danger",on:{click:()=>d.close("si")}},"Retirar equipo")],
+    v=>res(v==="si"?{action:"retire",purge:purge.checked}:v==="forget"?{action:"forget"}:null));d.querySelector(".actions button").focus()})}
+// Pide la contraseña otra vez antes de borrar algo.
+function askPassword(title,text,okLabel){return new Promise(res=>{const pw=h("input",{type:"password",id:"dlg-pw",autocomplete:"current-password"});
+  const d=dialogBox(title,[h("p",{id:"dlg-d"},text),h("div",{class:"row"},h("label",{for:"dlg-pw"},"Contraseña de custodio"),pw)],
+    d=>[h("button",{type:"button",on:{click:()=>d.close("no")}},"Cancelar"),h("button",{type:"button",class:"danger",on:{click:()=>d.close("si")}},okLabel)],v=>res(v==="si"?pw.value:null));
+  pw.addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();d.close("si")}});pw.focus()})}
+// POST de una acción que pide contraseña: devuelve la respuesta o un texto de error para la persona.
+async function sensitive(path,body){const r=await fetch(path,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const j=await r.json().catch(()=>({}));if(r.ok)return{ok:true,data:j};if(r.status===401){showLogin();throw new Error("auth")}
+  if(r.status===403)return{ok:false,error:"Contraseña incorrecta. "+(j.attempts_left!=null?leftText(j.attempts_left):"")};
+  if(r.status===429)return{ok:false,error:"Demasiados intentos fallidos. Espere "+waitText(j.retry_after||300)+" y vuelva a intentar."};
+  return{ok:false,error:j.detail||("HTTP "+r.status)}}
 let routeSeq=0,lastLoad=0;
 async function route(opts={}){const seq=++routeSeq;const[view,qs]=(location.hash.slice(1)||"resumen").split("?");const params=Object.fromEntries(new URLSearchParams(qs||""));
   const name=(VIEWS.find(v=>v[0]===view)||VIEWS[0])[1];document.title=name+" · Watcher";
@@ -189,7 +219,7 @@ window.addEventListener("hashchange",()=>{closeDrawer();route({focus:true})});
 const AUTO=["resumen","endpoints","alertas"];
 setInterval(()=>{const view=(location.hash.slice(1)||"resumen").split("?")[0];if(!AUTO.includes(view)||document.hidden||$drawer.style.display==="block"||document.querySelector("dialog[open]")||!document.querySelector("nav"))return;
   const a=document.activeElement;if(a&&/^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName))return;if(Date.now()-lastLoad<30000)return;route({quiet:true})},5000);
-const STATE_ES={ACTIVE:"Conectado",DISABLED:"Conectado (apagada)",STARTING:"Iniciando",DEGRADED:"Con avisos",DISCONNECTED:"Sin conexión",STOPPED:"Detenido",TAMPER_DETECTED:"Manipulación detectada"};
+const STATE_ES={ACTIVE:"Conectado",DISABLED:"Conectado (apagada)",STARTING:"Iniciando",DEGRADED:"Con avisos",DISCONNECTED:"Sin conexión",STOPPED:"Detenido",TAMPER_DETECTED:"Manipulación detectada",RETIRING:"Retirando…",RETIRED:"Retirado"};
 // Configuración remota del agente: lo que el dashboard guarda tiene prioridad sobre el config.toml del equipo.
 const CFG_FIELDS=[["watch_paths","files","watch_paths","lines"],["removable_drives","files","removable_drives","bool"],["exclude_extra","files","exclude_extra","lines"],
   ["capture","capture","enabled","bool"],["extensions","capture","extensions","list"],["max_mb","capture","max_mb","num"],["baseline","capture","baseline_capture","bool"],
@@ -370,8 +400,8 @@ async resumen(main,_,ov){const alerts=(await api("/api/alerts")).filter(a=>!a.ac
     panel("Actividad por tipo (24 h)",table([["Tipo",evBadge],["Eventos",r=>r.n,"num"]],ov.by_type_24h,r=>{location.hash="timeline?"+new URLSearchParams({type:r.event_type,from:agoIso(86400)})})),
     panel("Últimos eventos",table(EVENT_COLS,recent,showEvent)))},
 async endpoints(main){
-  const n=endpointsCache.length;
-  const onoff=e=>{const want=e.desired_enabled==null?e.enabled:!!e.desired_enabled;const pend=e.desired_enabled!=null&&!!e.desired_enabled!==!!e.enabled;
+  const live=endpointsCache.filter(e=>e.state!=="RETIRED"),gone=endpointsCache.filter(e=>e.state==="RETIRED"),n=live.length;
+  const onoff=e=>{if(e.state==="RETIRING")return h("span",{class:"help"},"—");const want=e.desired_enabled==null?e.enabled:!!e.desired_enabled;const pend=e.desired_enabled!=null&&!!e.desired_enabled!==!!e.enabled;
     return h("span",{},h("span",{class:"onoff "+(e.enabled?"on":"off")},e.enabled?"● Encendida":"○ Apagada"),pend?h("span",{class:"help"}," → "+(want?"encendiendo":"apagando")+"…"):null)};
   const cfgState=e=>!e.config_desired_rev?badge("Local del equipo","b-mute"):e.config_applied_rev>=e.config_desired_rev?badge("Aplicada","b-ok"):badge("Pendiente","b-warn");
   const toggle=e=>{const on=!e.enabled;return busyBtn({class:"small"+(on?" primary":""),"aria-label":(on?"Encender":"Apagar")+" la vigilancia en "+e.hostname},on?"Encender":"Apagar",async()=>{
@@ -380,9 +410,18 @@ async endpoints(main){
       on?"Encender":"Apagar",!on);
     if(!ok)return;await post("/api/endpoints/"+e.id+"/audit",{enabled:on});say((on?"Encendido":"Apagado")+" solicitado para "+e.hostname+". El equipo lo aplica en su próximo latido (unos 15 s).");route({quiet:true})})};
   const conf=e=>h("button",{type:"button",class:"small","aria-label":"Configurar qué vigila "+e.hostname,on:{click:()=>configure(e)}},"Configurar");
-  main.append(h("h2",{},"Endpoints y agentes"),h("p",{class:"sub"},"Encienda o apague la vigilancia y elija qué carpetas, archivos y actividad registra cada equipo."),
+  const retireBtn=e=>busyBtn({class:"small danger","aria-label":"Retirar "+e.hostname+" y desinstalar su agente"},"Retirar",async()=>{const choice=await askRetire(e);if(!choice)return;
+    await post("/api/endpoints/"+e.id+"/retire",choice);
+    say(choice.action==="forget"?e.hostname+" salió de la lista. Su historial se conserva.":"Retiro solicitado para "+e.hostname+". El agente se desinstala en su próximo latido (unos 15 s).");route({quiet:true})});
+  const retiring=e=>h("div",{class:"actions"},busyBtn({class:"small","aria-label":"Cancelar el retiro de "+e.hostname},"Cancelar retiro",async()=>{await post("/api/endpoints/"+e.id+"/retire",{action:"cancel"});say("Retiro cancelado para "+e.hostname+".");route({quiet:true})}),
+    busyBtn({class:"small","aria-label":"Quitar "+e.hostname+" de la lista sin esperar al agente"},"Quitar de la lista",async()=>{if(!await ask("¿Quitar "+e.hostname+" de la lista?","Úselo si el equipo ya no existe o el agente se desinstaló a mano. El historial se conserva. Si el agente vuelve a conectarse, igual recibirá la orden de retirarse.","Quitar de la lista"))return;
+      await post("/api/endpoints/"+e.id+"/retire",{action:"forget"});say(e.hostname+" salió de la lista.");route({quiet:true})}));
+  const acts=e=>e.state==="RETIRING"?retiring(e):h("div",{class:"actions"},toggle(e),conf(e),retireBtn(e));
+  main.append(h("h2",{},"Endpoints y agentes"),h("p",{class:"sub"},"Encienda o apague la vigilancia, elija qué registra cada equipo o retírelo (el agente se desinstala solo). Para pausar todos a la vez o empezar de cero, vaya a ",h("a",{href:"#mantenimiento"},"Mantenimiento"),"."),
     n?"":h("div",{class:"status"},h("b",{},"Aún no hay equipos registrados. "),"Siga los pasos de abajo para enrolar el primero."),
-    panel(null,table([["Equipo",e=>h("b",{},e.hostname)],["Vigilancia",onoff],["Conexión",e=>badge(STATE_ES[e.state]||e.state,STATE[e.state])],["Configuración",cfgState],["Último latido",e=>ago(e.last_seen),"nw"],["Cola local",e=>e.spool_depth??"—"],["Fuentes",e=>(e.detail.sources||[]).join(", ")||"—"],["Avisos",e=>Object.entries(e.detail.degraded||{}).map(([k,v])=>k+": "+v).join("; ")||"—"],["Agente",e=>e.agent_version],["Acciones",e=>h("div",{class:"actions"},toggle(e),conf(e))]],endpointsCache)),
+    panel(null,table([["Equipo",e=>h("b",{},e.hostname)],["Vigilancia",onoff],["Conexión",e=>badge(STATE_ES[e.state]||e.state,STATE[e.state])],["Configuración",cfgState],["Último latido",e=>ago(e.last_seen),"nw"],["Cola local",e=>e.spool_depth??"—"],["Fuentes",e=>(e.detail.sources||[]).join(", ")||"—"],["Avisos",e=>Object.entries(e.detail.degraded||{}).map(([k,v])=>k+": "+v).join("; ")||"—"],["Agente",e=>e.agent_version],["Acciones",acts]],live)),
+    gone.length?panel("Equipos retirados ("+gone.length+")",h("p",{class:"note"},"Ya no envían nada. Su historial sigue en el repositorio: búsquelo en Timeline, Logs o Buscar archivo."),
+      table([["Equipo",e=>e.hostname],["Retirado",e=>fmt(e.retired_at),"nw"],["Por",e=>(e.retire_request||{}).by==="forget"?"quitado de la lista":((e.retire_request||{}).by||"—")],["Datos locales",e=>(e.retire_request||{}).purge?"borrados":"conservados en el equipo"],["Último latido",e=>ago(e.last_seen),"nw"]],gone)):null,
     h("p",{class:"note"},"Para registrar un equipo nuevo: en el servidor ejecute «watcher-server info» para obtener el token de enrolamiento y en el equipo «watcher-agent enroll»."))},
 timeline:(m,p)=>eventsView(m,p,"Timeline de actividad","Todos los eventos observados, del más reciente al más antiguo."+(p.session?" Filtrado por la ventana de la sesión "+p.session+".":"")),
 procesos:(m,p)=>eventsView(m,p,"Explorador de procesos","Procesos iniciados en los equipos auditados.","processes"),
@@ -410,6 +449,38 @@ async exportar(main){const log=await api("/api/access-log");const ep=h("select",
     panel("Accesos a evidencias",table([["Hora",r=>fmt(r.ts),"nw"],["Quién",r=>r.who],["Acción",r=>r.action],["SHA-256",r=>r.sha256,"mono"],["IP",r=>r.ip]],log.evidence)),
     panel("Acciones de custodios",table([["Hora",r=>fmt(r.ts),"nw"],["Quién",r=>r.who],["Acción",r=>r.action],["Detalle",r=>r.detail,"mono"],["IP",r=>r.ip]],log.admin)))}
 };
+RENDER.mantenimiento=async function(main){const r=await api("/api/repository"),W=r.confirm_word,st=r.stats;
+  const live=endpointsCache.filter(e=>!["RETIRED","RETIRING"].includes(e.state)),on=live.filter(e=>e.enabled).length;
+  const all=en=>busyBtn({class:en?"primary":""},en?"Encender en todos":"Apagar en todos",async()=>{
+    if(!await ask(en?"¿Encender la vigilancia en todos los equipos?":"¿Apagar la vigilancia en todos los equipos?",en?"Los "+live.length+" equipos vuelven a registrar archivos, programas y sesiones remotas.":"Mientras esté apagada, lo que pase en los "+live.length+" equipos NO quedará registrado. Cada agente sigue conectado y deja constancia de quién la apagó y cuándo.",en?"Encender en todos":"Apagar en todos",!en))return;
+    const x=await post("/api/audit-all",{enabled:en});say((en?"Encendido":"Apagado")+" solicitado en "+x.endpoints+" equipos. Lo aplican en su próximo latido (unos 15 s).");route({quiet:true})});
+  // Empezar de cero
+  const err=h("div",{class:"errbox",role:"alert"});
+  const modeA=h("input",{type:"radio",name:"rs-mode",id:"rs-a",checked:true}),modeD=h("input",{type:"radio",name:"rs-mode",id:"rs-d"});
+  const retAll=h("input",{type:"checkbox",id:"rs-ret"}),purgeAll=h("input",{type:"checkbox",id:"rs-purge",disabled:true});
+  retAll.addEventListener("change",()=>{purgeAll.disabled=!retAll.checked;if(!retAll.checked)purgeAll.checked=false});
+  const pw=h("input",{type:"password",id:"rs-pw",autocomplete:"current-password"}),word=h("input",{type:"text",id:"rs-word",autocomplete:"off",spellcheck:"false",style:"max-width:200px"});
+  const check=(input,label,help)=>h("label",{class:"check",for:input.id},input,h("span",{},label,help?h("span",{class:"help"},help):null));
+  const reset=busyBtn({class:"danger"},"Empezar de cero",async()=>{err.replaceChildren();[pw,word].forEach(x=>x.removeAttribute("aria-invalid"));
+    if(word.value.trim().toUpperCase()!==W){err.append("Escriba "+W+" en el campo de confirmación.");word.setAttribute("aria-invalid","true");word.focus();return}
+    if(!pw.value){err.append("Escriba la contraseña de custodio.");pw.setAttribute("aria-invalid","true");pw.focus();return}
+    const x=await sensitive("/api/repository/reset",{password:pw.value,confirm:word.value,mode:modeD.checked?"delete":"archive",retire_all:retAll.checked,purge_endpoints:purgeAll.checked});
+    if(!x.ok){err.append(x.error);pw.setAttribute("aria-invalid","true");pw.value="";pw.focus();return}
+    say("Repositorio vacío. "+(x.data.archive?"Lo anterior quedó en la copia archivada "+x.data.archive+".":"Lo anterior se borró.")+(x.data.retiring?" "+x.data.retiring+" equipos se desinstalan en su próximo latido.":""));route()});
+  const delArchive=a=>busyBtn({class:"small danger","aria-label":"Borrar la copia archivada "+a.name},"Borrar",async()=>{
+    const pass=await askPassword("¿Borrar la copia archivada "+a.name+"?","Se borran para siempre sus "+(a.events??"?")+" eventos y "+(a.evidence??"?")+" evidencias ("+bytes(a.size)+"). No se puede deshacer.","Borrar copia");if(pass===null)return;
+    const x=await sensitive("/api/repository/archives/"+encodeURIComponent(a.name)+"/delete",{password:pass});if(!x.ok)return say(x.error);say("Copia "+a.name+" borrada.");route({quiet:true})});
+  main.append(h("h2",{},"Mantenimiento"),h("p",{class:"sub"},"Pausar la vigilancia en todos los equipos, retirarlos o dejar el repositorio vacío, sin usar comandos. Todo queda registrado en «Exportar y accesos»."),
+    panel("Pausar o reanudar todo",h("p",{class:"note"},on+" de "+live.length+" equipos con la vigilancia encendida. Para un solo equipo use ",h("a",{href:"#endpoints"},"Endpoints y agentes"),"."),h("div",{class:"actions",style:"padding:0 14px 14px"},all(false),all(true))),
+    h("div",{class:"panel danger-zone"},h("h3",{},"Empezar de cero"),h("div",{class:"cfg",style:"padding:0 14px 14px"},
+      h("p",{},"Deja el repositorio vacío: ",h("b",{},st.events+" eventos")," y ",h("b",{},st.evidence+" evidencias ("+bytes(st.evidence_bytes)+")"),". Se conservan la contraseña, el token de enrolamiento y los "+st.endpoints+" equipos: siguen conectados y empiezan una cadena nueva. No hace falta reinstalar nada."),
+      h("fieldset",{},h("legend",{},"¿Qué hacer con lo que hay?"),check(modeA,"Archivarlo (recomendado)","Se mueve a una copia archivada en el servidor; la puede borrar después desde esta misma página."),check(modeD,"Borrarlo para siempre","No se puede deshacer.")),
+      check(retAll,"Retirar también todos los equipos","Cada agente se desinstala solo en su próximo latido. Para volver a vigilar un equipo hay que instalarlo de nuevo."),
+      check(purgeAll,"…y borrar los datos del agente en cada equipo"),
+      h("div",{class:"row"},h("label",{for:"rs-pw"},"Contraseña de custodio"),pw),
+      h("div",{class:"row"},h("label",{for:"rs-word"},"Para confirmar, escriba ",h("b",{},W)),word),err,reset)),
+    panel("Copias archivadas",r.archives.length?table([["Copia",a=>a.name,"mono"],["Archivada",a=>fmt(a.archived_at),"nw"],["Por",a=>a.by||"—"],["Eventos",a=>a.events??"—","num"],["Evidencias",a=>a.evidence??"—","num"],["Tamaño",a=>bytes(a.size),"nw"],["",delArchive]],r.archives):h("div",{class:"note"},"No hay copias archivadas.")),
+    h("p",{class:"note"},"Para quitar el programa del servidor mismo: en ese equipo, PowerShell como administrador, «powershell -ExecutionPolicy Bypass -File \"$env:ProgramFiles\\Watcher\\uninstall.ps1\"» (agregue -BorrarDatos para borrar también todo)."))};
 $app.replaceChildren(h("main",{id:"contenido",tabindex:"-1"},h("p",{class:"loading",role:"status"},"Cargando…")));
 route();
 </script>

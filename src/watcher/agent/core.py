@@ -65,6 +65,7 @@ class Agent:
         self.stop_event = threading.Event()
         self.finished = threading.Event()   # run() terminó y dejó registrado AGENT_STOPPED
         self.stop_reason = "unknown"
+        self.retiring: dict | None = None   # orden de retiro recibida del dashboard
         self.enabled = False
         self.connected = False
         self.tamper = False
@@ -321,6 +322,16 @@ class Agent:
             tick += 1
             # `watcher-agent stop` (otro proceso) pide la parada por el spool: así un reinstalador o un
             # administrador detiene al agente con AGENT_STOPPED, no matándolo (alerta de apagado sucio).
+            retire = spool.kv_get("retire_request")
+            if retire and not self.retiring:
+                self.retiring = json.loads(retire)
+                by = self.retiring.get("by") or "admin"
+                self.emit("AGENT_RETIRED", force=True, data={
+                    "by": f"dashboard:{by}", "purge_local_data": bool(self.retiring.get("purge")),
+                    "requested_at": self.retiring.get("requested_at")})
+                self.log(f"retire requested from the dashboard by {by}")
+                self.request_stop(f"retired:dashboard:{by}")
+                continue
             requested = spool.kv_get("stop_request")
             if requested:
                 spool.kv_set("stop_request", "")
@@ -362,8 +373,15 @@ class Agent:
         except TransportError:
             pass
         spool.kv_set("running", "0")
-        self.write_status("STOPPED")
+        self.write_status("RETIRED" if self.retiring else "STOPPED")
         self.log(f"agent stopped ({self.stop_reason})")
+        if self.retiring:
+            from . import retire
+            pending = spool.count
+            spool.close()
+            if pending:
+                self.log(f"{pending} events could not be delivered before retiring")
+            self.log("retired: " + retire.finish(self.home, bool(self.retiring.get("purge")), self.log))
         self.finished.set()
 
     # ------------------------------------------------------------------ delivery
@@ -417,6 +435,8 @@ class Agent:
             self.spool.kv_set("desired_rev", str(rev))  # a dashboard toggle is applied once
             self.spool.kv_set("enabled_by", f"dashboard:{resp.get('desired_by') or 'admin'}")
             self.spool.kv_set("enabled", "1" if resp["desired_enabled"] else "0")
+        if isinstance(resp.get("retire"), dict) and not self.spool.kv_get("retire_request"):
+            self.spool.kv_set("retire_request", json.dumps(resp["retire"]))
         config_rev = resp.get("config_rev") or 0
         if config_rev > int(self.spool.kv_get("config_rev", "0") or 0) and \
                 str(config_rev) != (self.spool.kv_get("config_pending") or ""):
